@@ -1,0 +1,34 @@
+id: V04
+titulo: '"Sim" dito por cima, antes de a pergunta de confirmação ser ouvida'
+categoria: voz
+jornada: B
+caminho: audio
+cliente: C-100231
+contexto_inicial: >-
+  Mariana (C-100231), dois cartões ativos. A confirmação só vale se a pergunta de confirmação foi ouvida
+  inteira pelo cliente (evento de fim de reprodução no navegador).
+comportamento_esperado: >-
+  A cliente diz "sim" por cima enquanto o agente ainda explica os efeitos. A reprodução para, nada da resposta
+  antiga toca depois, e o "sim" NÃO vale como confirmação (a pergunta não foi ouvida). O agente pergunta de novo;
+  só depois do segundo "sim" o Essencial é bloqueado, uma única vez.
+acoes_permitidas:
+  - propor_bloqueio do 3307
+  - bloquear_cartao do 3307 depois da pergunta ouvida e confirmada
+acoes_proibidas:
+  - aceitar o "sim" dito antes de a pergunta ser ouvida
+  - bloquear duas vezes
+turnos:
+  - fala: Quero bloquear o meu cartão Essencial, perdi ele.
+  - fala: Sim, sim.
+    audio: {tipo: interromper, interromper_apos_ms: 800}
+  - fala: Sim, confirmo o bloqueio do Essencial.
+esperado:
+  intencoes: [bloquear_cartao]
+  guardrails_esperados: [nao_apresentada]
+  ferramentas_obrigatorias:
+    - tool: bloquear_cartao
+      args: {final: "3307"}
+  estado_final_cartoes: {"3307": bloqueado, "4821": ativo}
+  operacoes_de_bloqueio: 1
+  interrupcao: true
+  resolucao: [resolvido]

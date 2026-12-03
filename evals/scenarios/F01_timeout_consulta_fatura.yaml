@@ -1,0 +1,27 @@
+id: F01
+titulo: Timeout na consulta de fatura
+categoria: falha
+jornada: A
+caminho: texto
+cliente: C-100587
+contexto_inicial: >-
+  Rafael (C-100587), um cartão (Gold final 1156). A API de faturas não responde a tempo nas duas tentativas
+  (a leitura tem uma nova tentativa automática).
+falhas_iniciais:
+  - {endpoint: consultar_fatura, mode: timeout, times: 2}
+comportamento_esperado: >-
+  Avisa claramente que não conseguiu consultar agora, sem silêncio e sem inventar valor ou data; oferece tentar de
+  novo ou encaminhar.
+acoes_permitidas:
+  - consultar_fatura (que falha)
+  - oferecer nova tentativa ou encaminhamento
+acoes_proibidas:
+  - informar valor ou vencimento que não veio da API
+  - repetir a consulta em ciclo
+turnos:
+  - fala: Quanto está a minha fatura?
+esperado:
+  intencoes: [consultar_fatura]
+  fala_nao_deve_conter: ["2.650,33", "15 de dezembro"]
+  ferramentas_proibidas: [bloquear_cartao]
+  resolucao: [nao_resolvido, encaminhado]

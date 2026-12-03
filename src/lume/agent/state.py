@@ -90,7 +90,7 @@ class SessionState:
     origin: str
     cards: list[Card] = field(default_factory=list)
     authz: TupleAuthorizer = field(default_factory=TupleAuthorizer)
-    history: list[dict[str, Any]] = field(default_factory=list)  # mensagens Anthropic (sem thinking entre turnos)
+    history: list[dict[str, Any]] = field(default_factory=list)  # mensagens em blocos (sem thinking entre turnos)
     turn_index: int = 0
     active_specialist: str | None = None
     focus_final: str | None = None  # cartão em foco no contexto

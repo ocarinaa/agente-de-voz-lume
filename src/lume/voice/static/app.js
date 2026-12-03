@@ -1,0 +1,1370 @@
+/**
+ * Lume — cliente web de voz (protótipo do desafio). ES module puro: sem build, sem Node.
+ *
+ * Caminho do áudio
+ *   entrada: microfone → Silero VAD v5 (@ricky0123/vad-web) → fala recortada (PCM16 16 kHz) → WebSocket
+ *   saída:   WebSocket → frames PCM16 22050 Hz por segmento → fila Web Audio → GainNode (ducking) → alto-falante
+ *
+ * Barge-in (R-10, R-14): decidido e medido AQUI, no relógio do navegador (performance.now()).
+ *   onSpeechStart com áudio tocando/agendado → ducking imediato (ganho 0,15) e guarda detect_ts_ms
+ *   onSpeechRealStart (fala confirmada)       → para TODAS as fontes, limpa a fila, cancela a response_id
+ *                                               → envia barge_in + playback "discarded" dos segmentos não tocados
+ *   onVADMisfire (eco/ruído curto)            → desfaz o ducking; nada foi parado
+ * Interromper a reprodução NÃO desfaz operações: o cliente só para o áudio e avisa o servidor.
+ *
+ * Seções: 1 configuração · 2 estado e registro de eventos · 3 bibliotecas (CDN) · 4 reprodução
+ *         5 barge-in · 6 VAD e envio da fala · 7 WebSocket · 8 início/fim da sessão · 9 gravação
+ *         10 interface · 11 injeção de falhas · 12 hooks de teste (window.__lume, ?testmic=1)
+ */
+
+// =====================================================================================
+// 1. Configuração
+// =====================================================================================
+const VAD_WEB_VERSION = "0.0.31"; // @ricky0123/vad-web (fixado)
+const ORT_VERSION = "1.22.0"; // onnxruntime-web (versão indicada no README do vad-web 0.0.31)
+const VAD_ASSET_PATH = `https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@${VAD_WEB_VERSION}/dist/`;
+const ORT_WASM_PATH = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
+const ORT_SCRIPT_URL = `${ORT_WASM_PATH}ort.wasm.min.js`;
+const VAD_SCRIPT_URL = `${VAD_ASSET_PATH}bundle.min.js`;
+const VAD_MODEL = "v5"; // Silero VAD v5: quadros de 512 amostras = 32 ms a 16 kHz
+
+// Probabilidade de fala por quadro (0..1). 0,5 / 0,35 são os limiares padrão do Silero v5;
+// mais altos que o padrão do vad-web (0,3 / 0,25) para resistir a eco e ruído durante a reprodução.
+const POSITIVE_SPEECH_THRESHOLD = 0.5;
+const NEGATIVE_SPEECH_THRESHOLD = 0.35;
+// Pausas (R-12): silêncio tolerado DENTRO de uma fala antes de considerá-la encerrada.
+// 800 ms não corta "quero ver a fatura... do cartão final 1234", e não deixa o cliente esperando demais.
+const REDEMPTION_MS = 800;
+// Fala mínima. Abaixo disso o VAD dispara onVADMisfire (tosse, clique, eco curto) e nada é enviado.
+// É também o tempo de CONFIRMAÇÃO do barge-in: onSpeechRealStart dispara quando há MIN_SPEECH_MS
+// de quadros com fala (250 ms → 7 quadros de 32 ms). Curto o bastante para um "sim"/"não".
+const MIN_SPEECH_MS = 250;
+// Áudio anterior ao início detectado que vai junto para o STT (não corta a primeira sílaba).
+const PRE_SPEECH_PAD_MS = 400;
+
+const DUCK_GAIN = 0.15; // volume do agente enquanto a fala do cliente ainda não foi confirmada
+const DUCK_RAMP_S = 0.02; // ducking em ~20 ms
+const RESTORE_RAMP_S = 0.08; // volta ao volume normal após um misfire
+const PLAYBACK_LEAD_S = 0.03; // folga ao (re)iniciar a fila de reprodução vazia
+const DEFAULT_TTS_SAMPLE_RATE = 22050;
+const STT_SAMPLE_RATE = 16000;
+const END_SESSION_TIMEOUT_MS = 5000; // espera pelo session_ended depois de "Encerrar atendimento"
+const DRAIN_TIMEOUT_MS = 20000; // espera máxima para o áudio restante terminar ao fim da sessão
+
+const PARAMS = new URLSearchParams(location.search);
+const TEST_MIC = PARAMS.get("testmic") === "1";
+const DEFAULT_ORIGIN = PARAMS.get("origin") === "eval" ? "eval" : "live";
+
+const CLIENTES = {
+  "C-100231": { nome: "Mariana Costa Ribeiro", cartoes: 2 },
+  "C-100587": { nome: "Rafael Almeida Nunes", cartoes: 1 },
+};
+const KIND_LABELS = {
+  saudacao: "saudação",
+  espera: "aguarde",
+  substituicao_guardrail: "guardrail",
+  fallback: "fallback",
+  esclarecimento: "esclarecimento",
+};
+// Segmento do agente: pending (só o texto chegou) → scheduled (áudio agendado) → playing → done.
+// Saídas alternativas: interrupted (parado depois de soar), discarded (descartado sem soar), empty (sem áudio).
+const ACTIVE_STATES = new Set(["pending", "scheduled", "playing"]);
+
+// =====================================================================================
+// 2. Estado e registro de eventos
+// =====================================================================================
+const S = {
+  phase: "idle", // idle → starting → active → ending → ended
+  serverStatus: "thinking", // último status enviado pelo servidor
+  status: "idle", // estado efetivo exibido (ver computeStatus)
+  endedByError: false,
+  sessionId: null,
+  clienteId: null,
+  ttsRate: DEFAULT_TTS_SAMPLE_RATE,
+  ws: null,
+  ctx: null, // AudioContext único: reprodução, VAD e gravação
+  outGain: null, // GainNode por onde passa toda a voz do agente (ducking)
+  micStream: null,
+  vad: null,
+  testCtx: null, // ?testmic=1: AudioContext onde o áudio injetado é tocado
+  testDest: null, //             e o MediaStreamAudioDestinationNode que substitui o microfone
+  segBySeq: new Map(), // seq → segmento {segment_id, response_id, ...}
+  sources: new Set(), // fontes agendadas: {src, seg, startCtx, endCtx}
+  playhead: 0, // instante (relógio do AudioContext) em que o próximo chunk começa
+  cancelledResponses: new Set(),
+  knownResponses: new Set(),
+  speech: null, // fala do cliente em andamento: {detectTs, duringPlayback, confirmed, bargedIn}
+  lastVoiceTs: 0,
+  pendingMetric: null, // primeiro áudio da resposta à última fala
+  recorder: null,
+  recChunks: [],
+  sessionEnded: null,
+  finishing: null,
+  resolution: null,
+};
+const events = []; // TODOS os eventos enviados, recebidos e locais (window.__lume.events)
+const metrics = []; // métricas medidas no cliente (primeiro áudio, interrupção)
+const statusWaiters = new Set();
+let recordingInfo = null;
+
+const r1 = (x) => Math.round(x * 10) / 10;
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+async function waitUntil(predicate, timeoutMs, stepMs = 50) {
+  const t0 = performance.now();
+  while (!predicate()) {
+    if (performance.now() - t0 > timeoutMs) return false;
+    await sleep(stepMs);
+  }
+  return true;
+}
+
+function newId(prefix) {
+  const raw = globalThis.crypto?.randomUUID
+    ? crypto.randomUUID().replaceAll("-", "")
+    : Math.random().toString(16).slice(2) + Date.now().toString(16);
+  return `${prefix}_${raw.slice(0, 12)}`;
+}
+
+/** Registra um evento com o relógio do navegador. dir: "out" (enviado), "in" (recebido), "local". */
+function logEvent(dir, type, data = {}) {
+  const entry = { t: r1(performance.now()), dir, type, ...data };
+  events.push(entry);
+  return entry;
+}
+
+// =====================================================================================
+// 3. Bibliotecas por CDN (onnxruntime-web + vad-web, versões fixadas)
+// =====================================================================================
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const el = document.createElement("script");
+    el.src = src;
+    el.crossOrigin = "anonymous";
+    el.onload = resolve;
+    el.onerror = () => reject(new Error(`Falha ao carregar ${src}`));
+    document.head.append(el);
+  });
+}
+
+// O bundle do vad-web é UMD: expõe window.vad e usa o window.ort carregado antes dele.
+const libsReady = (async () => {
+  await loadScript(ORT_SCRIPT_URL);
+  await loadScript(VAD_SCRIPT_URL);
+  if (!window.vad?.MicVAD) throw new Error("vad-web carregou, mas window.vad.MicVAD não existe");
+  logEvent("local", "libs_loaded", { vad_web: VAD_WEB_VERSION, onnxruntime_web: ORT_VERSION });
+  return window.vad;
+})();
+libsReady.then(warmUpAssets, (err) => console.error("[lume] Falha ao carregar o VAD pela CDN:", err));
+
+/** Baixa em segundo plano o modelo e o WASM (~11 MB) para o "Iniciar atendimento" ser rápido. */
+function warmUpAssets() {
+  const urls = [
+    `${VAD_ASSET_PATH}silero_vad_${VAD_MODEL}.onnx`,
+    `${VAD_ASSET_PATH}vad.worklet.bundle.min.js`,
+    `${ORT_WASM_PATH}ort-wasm-simd-threaded.mjs`,
+    `${ORT_WASM_PATH}ort-wasm-simd-threaded.wasm`,
+  ];
+  for (const url of urls) fetch(url).catch(() => {});
+}
+
+// =====================================================================================
+// 4. Reprodução: fila de AudioBufferSourceNode agendados por um playhead
+// =====================================================================================
+function outputLatencyMs() {
+  const c = S.ctx;
+  if (!c) return 0;
+  return (c.outputLatency || c.baseLatency || 0) * 1000;
+}
+
+/**
+ * Converte um instante do relógio do AudioContext no instante em que aquela amostra SAI do
+ * dispositivo, no relógio de performance.now(). getOutputTimestamp() devolve o par
+ * {contextTime, performanceTime} da amostra que está saindo agora, então já inclui a latência
+ * de saída. Sem ele (ou antes do áudio começar), usa currentTime + outputLatency.
+ */
+function ctxTimeToPerf(t) {
+  const ctx = S.ctx;
+  const fallback = performance.now() + (t - ctx.currentTime) * 1000 + outputLatencyMs();
+  if (typeof ctx.getOutputTimestamp === "function") {
+    const ts = ctx.getOutputTimestamp();
+    if (ts && ts.performanceTime > 0 && ts.contextTime > 0) {
+      const precise = ts.performanceTime + (t - ts.contextTime) * 1000;
+      if (Math.abs(precise - fallback) < 250) return precise; // proteção contra leitura inconsistente
+    }
+  }
+  return fallback;
+}
+
+/** Há voz do agente tocando ou agendada para tocar? */
+function hasActiveAudio() {
+  if (!S.ctx) return false;
+  const now = S.ctx.currentTime;
+  for (const entry of S.sources) if (entry.endCtx > now) return true;
+  return false;
+}
+
+function activeSegments() {
+  return [...S.segBySeq.values()].filter((s) => ACTIVE_STATES.has(s.state)).sort((a, b) => a.seq - b.seq);
+}
+
+/**
+ * Estado "Falando": há áudio agendado/tocando OU um segmento que já começou e ainda não teve
+ * "playback end" (cobre a latência de saída do dispositivo e pausas do TTS no meio de um segmento).
+ */
+function agentSpeaking() {
+  return hasActiveAudio() || activeSegments().some((s) => s.state === "scheduled" || s.state === "playing");
+}
+
+function rampGain(target, seconds) {
+  if (!S.outGain) return;
+  const gain = S.outGain.gain;
+  const now = S.ctx.currentTime;
+  gain.cancelScheduledValues(now);
+  gain.setValueAtTime(gain.value, now);
+  gain.linearRampToValueAtTime(target, now + seconds);
+}
+
+function onSegmentStart(m) {
+  const seg = {
+    seq: m.seq,
+    segment_id: m.segment_id,
+    response_id: m.response_id,
+    turn_id: m.turn_id,
+    text: m.text || "",
+    kind: m.kind || "resposta",
+    state: "pending",
+    firstStartCtx: null, // relógio do AudioContext
+    lastEndCtx: null,
+    startPerf: null, // relógio performance.now() (instante em que a 1ª amostra sai do dispositivo)
+    endPerf: null,
+    startTimer: 0,
+    endTimer: 0,
+    startSent: false,
+    leftover: null, // byte solto: um frame pode cortar uma amostra de 16 bits ao meio
+    el: null,
+  };
+  S.segBySeq.set(seg.seq, seg);
+  seg.el = addAgentBubble(seg);
+  S.knownResponses.add(seg.response_id);
+  if (S.cancelledResponses.has(seg.response_id)) {
+    // Segmento de uma resposta já cancelada (chegou depois do barge-in): nunca toca.
+    seg.state = "discarded";
+    sendDiscarded(seg);
+    renderSegment(seg);
+  }
+  refreshStatus();
+}
+
+/** Frame binário: 4 bytes uint32 LE com o seq + PCM16 LE mono 22050 Hz. */
+function onAudioFrame(buf) {
+  if (buf.byteLength < 4) return;
+  const seq = new DataView(buf).getUint32(0, true);
+  logEvent("in", "audio_frame", { seq, bytes: buf.byteLength - 4 });
+  const seg = S.segBySeq.get(seq);
+  if (!seg || !S.ctx) return;
+  // Resposta cancelada (barge-in ou cancel_response) ou segmento já encerrado: descarta o frame.
+  if (!ACTIVE_STATES.has(seg.state) || S.cancelledResponses.has(seg.response_id)) return;
+  // Não falar por cima do cliente: se a fala dele já foi confirmada, áudio novo do agente não toca.
+  if (S.speech?.confirmed) {
+    stopAgentForUserSpeech(S.speech);
+    return;
+  }
+
+  let bytes = new Uint8Array(buf, 4);
+  if (seg.leftover) {
+    const merged = new Uint8Array(seg.leftover.length + bytes.length);
+    merged.set(seg.leftover);
+    merged.set(bytes, seg.leftover.length);
+    bytes = merged;
+    seg.leftover = null;
+  }
+  if (bytes.length % 2) {
+    seg.leftover = bytes.slice(bytes.length - 1);
+    bytes = bytes.subarray(0, bytes.length - 1);
+  }
+  if (bytes.length) schedulePcm(seg, bytes);
+}
+
+function schedulePcm(seg, bytes) {
+  const n = bytes.length / 2;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // Buffer criado a 22050 Hz: o AudioContext reamostra para a taxa do dispositivo.
+  const buffer = S.ctx.createBuffer(1, n, S.ttsRate);
+  const channel = buffer.getChannelData(0);
+  for (let i = 0; i < n; i++) channel[i] = view.getInt16(i * 2, true) / 32768;
+
+  const src = S.ctx.createBufferSource();
+  src.buffer = buffer;
+  src.connect(S.outGain);
+  const now = S.ctx.currentTime;
+  if (S.playhead < now) S.playhead = now + PLAYBACK_LEAD_S; // fila vazia (ou atrasada): recomeça já
+  const entry = { src, seg, startCtx: S.playhead, endCtx: S.playhead + buffer.duration };
+  src.start(entry.startCtx);
+  S.playhead = entry.endCtx;
+  S.sources.add(entry);
+  src.onended = () => {
+    S.sources.delete(entry);
+    refreshStatus();
+  };
+
+  seg.lastEndCtx = entry.endCtx;
+  if (seg.firstStartCtx === null) {
+    // Primeiro chunk do segmento: calcula QUANDO ele vai sair do alto-falante (relógio do navegador)
+    // e só envia "playback start" nesse instante (se nada o parar antes, ele vira "discarded").
+    seg.firstStartCtx = entry.startCtx;
+    seg.startPerf = ctxTimeToPerf(entry.startCtx);
+    seg.state = "scheduled";
+    seg.startTimer = setTimeout(() => markSegmentStarted(seg), Math.max(0, seg.startPerf - performance.now()));
+    renderSegment(seg);
+  }
+  refreshStatus();
+}
+
+function markSegmentStarted(seg) {
+  if (seg.state !== "scheduled") return;
+  seg.state = "playing";
+  sendPlaybackStart(seg);
+  renderSegment(seg);
+  refreshStatus();
+}
+
+function sendPlaybackStart(seg) {
+  seg.startSent = true;
+  send({
+    type: "playback",
+    event: "start",
+    segment_id: seg.segment_id,
+    response_id: seg.response_id,
+    client_ts_ms: r1(seg.startPerf),
+  });
+  recordFirstAudio(seg);
+}
+
+function sendDiscarded(seg) {
+  send({
+    type: "playback",
+    event: "discarded",
+    segment_id: seg.segment_id,
+    response_id: seg.response_id,
+    client_ts_ms: r1(performance.now()),
+  });
+}
+
+function onSegmentEnd(m) {
+  const seg = S.segBySeq.get(m.seq);
+  if (!seg) return;
+  seg.leftover = null;
+  if (seg.state === "pending") {
+    seg.state = "empty"; // nenhum áudio chegou (ex.: falha do TTS): o texto fica visível na tela
+    renderSegment(seg);
+    refreshStatus();
+    return;
+  }
+  if (seg.state === "scheduled" || seg.state === "playing") {
+    // Fim do último chunk, convertido para o relógio do navegador.
+    seg.endPerf = ctxTimeToPerf(seg.lastEndCtx);
+    seg.endTimer = setTimeout(() => markSegmentEnded(seg), Math.max(0, seg.endPerf - performance.now()));
+  }
+}
+
+function markSegmentEnded(seg) {
+  if (seg.state === "scheduled") markSegmentStarted(seg);
+  if (seg.state !== "playing") return;
+  seg.state = "done";
+  send({
+    type: "playback",
+    event: "end",
+    segment_id: seg.segment_id,
+    response_id: seg.response_id,
+    client_ts_ms: r1(seg.endPerf),
+  });
+  renderSegment(seg);
+  refreshStatus();
+}
+
+/**
+ * Para AGORA as fontes dos segmentos dados e fecha cada segmento como "interrupted" (já soou)
+ * ou "discarded" (não chegou a soar). As respostas deles passam a ser descartadas.
+ * Não envia barge_in nem discarded: quem chama decide (ver bargeIn).
+ */
+function stopSegments(segs) {
+  const seqs = new Set(segs.map((s) => s.seq));
+  const stopTs = performance.now(); // stop_ts_ms: momento em que chamamos stop()
+  const ctxNow = S.ctx.currentTime;
+  for (const entry of [...S.sources]) {
+    if (!seqs.has(entry.seg.seq)) continue;
+    entry.src.onended = null;
+    try {
+      entry.src.stop();
+    } catch {
+      /* fonte já terminada */
+    }
+    S.sources.delete(entry);
+  }
+  if (S.sources.size === 0) S.playhead = ctxNow;
+
+  const result = { stopTs, ctxNow, interrupted: [], discarded: [] };
+  for (const seg of segs) {
+    clearTimeout(seg.startTimer);
+    clearTimeout(seg.endTimer);
+    S.cancelledResponses.add(seg.response_id); // frames que ainda chegarem dessa resposta são descartados
+    const sounded = seg.firstStartCtx !== null && seg.firstStartCtx <= ctxNow;
+    if (sounded) {
+      if (!seg.startSent) sendPlaybackStart(seg); // começou a sair, mas o timer ainda não tinha disparado
+      seg.state = "interrupted";
+      result.interrupted.push(seg);
+    } else {
+      seg.state = "discarded";
+      result.discarded.push(seg);
+    }
+    renderSegment(seg);
+  }
+  logEvent("local", "playback_stopped", {
+    interrupted: result.interrupted.map((s) => s.segment_id),
+    discarded: result.discarded.map((s) => s.segment_id),
+  });
+  return result;
+}
+
+/** cancel_response do servidor: descarta qualquer áudio dessa resposta (tocando, agendado ou futuro). */
+function onCancelResponse(responseId) {
+  S.cancelledResponses.add(responseId);
+  const segs = activeSegments().filter((s) => s.response_id === responseId);
+  if (segs.length) {
+    const res = stopSegments(segs);
+    res.discarded.forEach(sendDiscarded);
+  }
+  refreshStatus();
+}
+
+// =====================================================================================
+// 5. Barge-in
+// =====================================================================================
+/**
+ * A fala do cliente foi CONFIRMADA e há voz do agente ativa (ou chegando).
+ * - Se a fala começou com o agente tocando/agendado, ou se o agente já chegou a soar: BARGE-IN
+ *   (no máximo um por fala do cliente).
+ * - Se não (o cliente começou a falar antes e o áudio novo ainda nem soou): só descarta esse áudio,
+ *   sem barge_in; o servidor recebe a fala nova e decide (unir falas ou responder de novo).
+ */
+function stopAgentForUserSpeech(sp) {
+  const segs = activeSegments();
+  if (!segs.length) return;
+  const ctxNow = S.ctx.currentTime;
+  const sounded = segs.some((s) => s.firstStartCtx !== null && s.firstStartCtx <= ctxNow);
+  if (!sp.bargedIn && (sp.duringPlayback || sounded)) {
+    bargeIn(sp, segs);
+  } else {
+    const res = stopSegments(segs);
+    res.discarded.forEach(sendDiscarded);
+    logEvent("local", "agent_audio_discarded_user_speaking", { segments: res.discarded.map((s) => s.segment_id) });
+    refreshStatus();
+  }
+}
+
+function bargeIn(sp, segs) {
+  // (b) PARA toda a reprodução, limpa a fila e cancela as respostas envolvidas.
+  const res = stopSegments(segs);
+
+  // Segmento que estava soando (o último que começou); se nenhum soou, o primeiro da fila.
+  const current = res.interrupted.length
+    ? res.interrupted.reduce((a, b) => (b.firstStartCtx > a.firstStartCtx ? b : a))
+    : segs[0];
+  const playedMs =
+    current.firstStartCtx === null
+      ? 0
+      : Math.max(0, (Math.min(res.ctxNow, current.lastEndCtx) - current.firstStartCtx) * 1000);
+
+  // detect_ts_ms = onSpeechStart. Caso raro: a fala começou ANTES de o agente soar (ele começou a
+  // tocar durante a fala ainda não confirmada); aí a sobreposição só começa quando o áudio começa.
+  let detectTs = sp.detectTs;
+  if (!sp.duringPlayback && res.interrupted.length) {
+    detectTs = Math.max(detectTs, Math.min(...res.interrupted.map((s) => s.startPerf)));
+  }
+  detectTs = Math.min(detectTs, res.stopTs);
+  const stopLatencyMs = res.stopTs - detectTs;
+
+  send({
+    type: "barge_in",
+    client_ts_ms: r1(performance.now()),
+    detect_ts_ms: r1(detectTs),
+    stop_ts_ms: r1(res.stopTs),
+    stop_latency_ms: r1(stopLatencyMs),
+    output_latency_ms: r1(outputLatencyMs()),
+    response_id: current.response_id,
+    segment_id: current.segment_id,
+    played_ms: r1(playedMs),
+  });
+  res.discarded.forEach(sendDiscarded);
+
+  sp.bargedIn = true;
+  metrics.push({
+    type: "interruption",
+    ms: r1(stopLatencyMs),
+    output_latency_ms: r1(outputLatencyMs()),
+    response_id: current.response_id,
+    segment_id: current.segment_id,
+    played_ms: r1(playedMs),
+  });
+  addMetric(
+    current.el.meta,
+    "interrupção",
+    stopLatencyMs,
+    "Da detecção da sua fala (VAD) até a parada da reprodução, no relógio do navegador. " +
+      `O dispositivo ainda toca o que já estava no buffer de saída (~${Math.round(outputLatencyMs())} ms).`,
+  );
+  refreshStatus();
+}
+
+// =====================================================================================
+// 6. VAD (Silero v5 via vad-web) e envio da fala
+// =====================================================================================
+async function createVad() {
+  const vadLib = await libsReady;
+  return vadLib.MicVAD.new({
+    model: VAD_MODEL,
+    baseAssetPath: VAD_ASSET_PATH, // worklet + silero_vad_v5.onnx
+    onnxWASMBasePath: ORT_WASM_PATH, // ort-wasm-simd-threaded.{mjs,wasm}
+    ortConfig: (ort) => {
+      ort.env.logLevel = "error";
+      ort.env.wasm.numThreads = 1; // sem cross-origin isolation não há threads; evita aviso no console
+    },
+    audioContext: S.ctx, // mesmo AudioContext da reprodução, criado no clique
+    getStream: async () => S.micStream, // microfone real ou, com ?testmic=1, o stream de teste
+    startOnLoad: false,
+    positiveSpeechThreshold: POSITIVE_SPEECH_THRESHOLD,
+    negativeSpeechThreshold: NEGATIVE_SPEECH_THRESHOLD,
+    redemptionMs: REDEMPTION_MS,
+    minSpeechMs: MIN_SPEECH_MS,
+    preSpeechPadMs: PRE_SPEECH_PAD_MS,
+    submitUserSpeechOnPause: false,
+    onFrameProcessed: onVadFrame,
+    onSpeechStart: onVadSpeechStart,
+    onSpeechRealStart: onVadSpeechRealStart,
+    onVADMisfire: onVadMisfire,
+    onSpeechEnd: onVadSpeechEnd,
+  });
+}
+
+function onVadFrame(probs) {
+  const p = probs?.isSpeech ?? 0;
+  if (p >= POSITIVE_SPEECH_THRESHOLD) S.lastVoiceTs = performance.now();
+  $("statusOrb").style.setProperty("--vad", p.toFixed(2));
+}
+
+function onVadSpeechStart() {
+  if (S.phase !== "active") return;
+  const t = performance.now();
+  const during = hasActiveAudio();
+  S.speech = { detectTs: t, duringPlayback: during, confirmed: false, bargedIn: false };
+  // (a) ducking imediato: se for eco/ruído, o volume volta no misfire; se for fala, para no RealStart.
+  rampGain(DUCK_GAIN, DUCK_RAMP_S);
+  send({ type: "vad", event: "speech_start", client_ts_ms: r1(t), during_playback: during });
+  renderUserSpeaking();
+}
+
+function onVadSpeechRealStart() {
+  if (S.phase !== "active") return;
+  const t = performance.now();
+  const sp = S.speech ?? (S.speech = { detectTs: t, duringPlayback: false, confirmed: false, bargedIn: false });
+  sp.confirmed = true;
+  const during = hasActiveAudio();
+  if (during) stopAgentForUserSpeech(sp); // (b) fala confirmada → barge-in
+  send({ type: "vad", event: "speech_real_start", client_ts_ms: r1(t), during_playback: during });
+}
+
+function onVadMisfire() {
+  if (S.phase !== "active") return;
+  const t = performance.now();
+  S.speech = null;
+  rampGain(1, RESTORE_RAMP_S); // (c) falso positivo: nada foi parado, volume volta ao normal
+  send({ type: "vad", event: "misfire", client_ts_ms: r1(t), during_playback: hasActiveAudio() });
+  renderUserSpeaking();
+}
+
+function onVadSpeechEnd(audio) {
+  const endTs = performance.now();
+  const sp = S.speech;
+  S.speech = null;
+  rampGain(1, RESTORE_RAMP_S);
+  renderUserSpeaking();
+  if (S.phase !== "active") return;
+  const startTs = sp ? sp.detectTs : endTs - (audio.length / STT_SAMPLE_RATE) * 1000;
+  sendUserAudio(audio, startTs, endTs);
+}
+
+/** Float32 [-1, 1] a 16 kHz → PCM16 little-endian. */
+function floatToPcm16(samples) {
+  const out = new ArrayBuffer(samples.length * 2);
+  const view = new DataView(out);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return out;
+}
+
+function sendUserAudio(audio, startTs, endTs) {
+  const utteranceId = newId("utt");
+  // "Primeiro áudio" desta fala: do speech_end_ms até o playback start do 1º segmento de uma resposta NOVA.
+  S.pendingMetric = {
+    utteranceId,
+    speechEndMs: endTs,
+    known: new Set(S.knownResponses),
+    firstAudioMs: null,
+    firstSeq: null,
+    usefulMs: null,
+  };
+  // Cabeçalho JSON seguido IMEDIATAMENTE do frame binário com o áudio.
+  const ok = send({
+    type: "user_audio",
+    utterance_id: utteranceId,
+    speech_start_ms: r1(startTs),
+    speech_end_ms: r1(endTs),
+    samples: audio.length,
+  });
+  if (ok) sendBinary(floatToPcm16(audio), { type: "user_audio_pcm", utterance_id: utteranceId });
+  // Só para análise local: speech_end_ms é o instante da DECISÃO do VAD (≈ REDEMPTION_MS após a última voz).
+  logEvent("local", "voice_end_estimate", {
+    utterance_id: utteranceId,
+    last_voice_frame_ms: r1(S.lastVoiceTs),
+    vad_decision_delay_ms: r1(endTs - S.lastVoiceTs),
+  });
+  addUserBubble(utteranceId, null, "voz");
+  S.serverStatus = "thinking";
+  refreshStatus();
+}
+
+function recordFirstAudio(seg) {
+  const pm = S.pendingMetric;
+  if (!pm || pm.known.has(seg.response_id) || seg.startPerf < pm.speechEndMs) return;
+  const ms = seg.startPerf - pm.speechEndMs;
+  if (pm.firstAudioMs === null) {
+    pm.firstAudioMs = ms;
+    pm.firstSeq = seg.seq;
+    metrics.push({ type: "first_audio", ms: r1(ms), utterance_id: pm.utteranceId, response_id: seg.response_id, segment_id: seg.segment_id, kind: seg.kind });
+    addMetric(seg.el.meta, "primeiro áudio", ms, "Do fim da sua fala (decisão do VAD) ao início da reprodução da resposta, no relógio do navegador.");
+  }
+  if (pm.usefulMs === null && seg.kind !== "espera") {
+    pm.usefulMs = ms;
+    metrics.push({ type: "first_useful_audio", ms: r1(ms), utterance_id: pm.utteranceId, response_id: seg.response_id, segment_id: seg.segment_id, kind: seg.kind });
+    if (seg.seq !== pm.firstSeq) {
+      addMetric(seg.el.meta, "resposta útil", ms, "Como o primeiro áudio, mas desconsiderando mensagens de espera.");
+    }
+  }
+  if (pm.firstAudioMs !== null && pm.usefulMs !== null) S.pendingMetric = null;
+}
+
+// =====================================================================================
+// 7. WebSocket (protocolo)
+// =====================================================================================
+function send(msg) {
+  const ws = S.ws;
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    logEvent("local", "send_skipped", { msg });
+    return false;
+  }
+  ws.send(JSON.stringify(msg));
+  logEvent("out", msg.type, { msg });
+  return true;
+}
+
+function sendBinary(buffer, info) {
+  const ws = S.ws;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  ws.send(buffer);
+  logEvent("out", info.type, { ...info, bytes: buffer.byteLength });
+  return true;
+}
+
+function connect(clienteId, origin) {
+  return new Promise((resolve, reject) => {
+    if (!location.host) {
+      reject(new Error("Abra a página pelo servidor de voz (http://…), não como arquivo local."));
+      return;
+    }
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    let url = `${proto}://${location.host}/ws?cliente=${encodeURIComponent(clienteId)}&origin=${encodeURIComponent(origin)}`;
+    // Só o driver de evals passa estes dois: ligam a sessão à rodada (nada do cenário chega ao agente).
+    for (const key of ["scenario", "run"]) {
+      if (PARAMS.get(key)) url += `&${key}=${encodeURIComponent(PARAMS.get(key))}`;
+    }
+    const ws = new WebSocket(url);
+    ws.binaryType = "arraybuffer";
+    S.ws = ws;
+    S.sessionEnded = deferred();
+    let gotSession = false;
+    logEvent("local", "ws_connecting", { url });
+
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== "string") {
+        onAudioFrame(ev.data);
+        return;
+      }
+      let m;
+      try {
+        m = JSON.parse(ev.data);
+      } catch {
+        logEvent("in", "invalid_json", { raw: String(ev.data).slice(0, 200) });
+        return;
+      }
+      logEvent("in", m.type, { msg: m });
+      if (m.type === "error" && !gotSession) {
+        reject(new Error(`Servidor: ${m.message}`));
+        return;
+      }
+      handleServerMessage(m);
+      if (m.type === "session" && !gotSession) {
+        gotSession = true;
+        resolve(m);
+      }
+    };
+    ws.onerror = () => logEvent("local", "ws_error");
+    ws.onclose = (ev) => {
+      logEvent("local", "ws_close", { code: ev.code, reason: ev.reason });
+      if (!gotSession) reject(new Error(`Não foi possível conectar ao servidor de voz (código ${ev.code}).`));
+      onSocketClosed(ev);
+    };
+  });
+}
+
+function handleServerMessage(m) {
+  switch (m.type) {
+    case "session":
+      S.sessionId = m.session_id;
+      S.ttsRate = m.sample_rate || DEFAULT_TTS_SAMPLE_RATE;
+      S.phase = "active";
+      S.serverStatus = "thinking"; // até a saudação começar
+      renderSessionInfo(m.cliente);
+      addSystemNote(`Atendimento iniciado · sessão ${m.session_id}`);
+      startRecording();
+      break;
+    case "segment_start":
+      onSegmentStart(m);
+      break;
+    case "segment_end":
+      onSegmentEnd(m);
+      break;
+    case "transcript":
+      onTranscript(m);
+      break;
+    case "status":
+      S.serverStatus = m.value;
+      break;
+    case "cancel_response":
+      onCancelResponse(m.response_id);
+      break;
+    case "session_ended":
+      S.resolution = m.resolution ?? null;
+      S.sessionEnded?.resolve();
+      if (S.phase === "active") finishSession({ drain: true }); // o agente encerrou: deixa a despedida tocar
+      break;
+    case "error":
+      showAlert(`Servidor: ${m.message}`);
+      S.serverStatus = "listening"; // nunca deixa a tela presa em "Pensando"
+      break;
+    default:
+      break;
+  }
+  refreshStatus();
+}
+
+function onSocketClosed(ev) {
+  S.sessionEnded?.resolve();
+  if (S.phase === "active") {
+    finishSession({
+      drain: true,
+      error: `A conexão com o servidor caiu (código ${ev.code}). O atendimento foi interrompido.`,
+    });
+  }
+}
+
+// =====================================================================================
+// 8. Início e fim da sessão
+// =====================================================================================
+async function startSession(clienteId, origin = DEFAULT_ORIGIN) {
+  if (S.phase !== "idle") throw new Error(`Atendimento já em andamento (fase: ${S.phase}).`);
+  if (!CLIENTES[clienteId]) throw new Error(`Cliente inválido: ${clienteId}`);
+  if (origin !== "live" && origin !== "eval") origin = "live";
+
+  // Ainda dentro do gesto do usuário (antes de qualquer await): cria e destrava o áudio.
+  S.ctx = new AudioContext({ latencyHint: "interactive" });
+  S.ctx.resume().catch(() => {});
+  S.ctx.onstatechange = onAudioContextStateChange;
+  S.outGain = S.ctx.createGain();
+  S.outGain.connect(S.ctx.destination);
+  if (TEST_MIC) ensureTestMic();
+
+  S.clienteId = clienteId;
+  S.phase = "starting";
+  hideAlert();
+  showCallScreen();
+  refreshStatus();
+  logEvent("local", "start", { cliente: clienteId, origin, testmic: TEST_MIC });
+
+  try {
+    S.micStream = TEST_MIC
+      ? S.testDest.stream
+      : await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+        });
+    S.vad = await createVad();
+    await S.vad.start();
+    logEvent("local", "vad_ready", { model: VAD_MODEL });
+    const session = await connect(clienteId, origin);
+    return session.session_id;
+  } catch (err) {
+    await abortStart(err);
+    throw err;
+  }
+}
+
+function friendlyStartError(err) {
+  const name = err?.name || "";
+  if (name === "NotAllowedError") return "Permissão do microfone negada. Libere o microfone no navegador e tente de novo.";
+  if (name === "NotFoundError") return "Nenhum microfone encontrado.";
+  if (/vad|onnx|cdn|carregar|\.js|\.onnx|wasm/i.test(String(err?.message)))
+    return `Não foi possível carregar o detector de voz (vad-web/onnxruntime pela CDN). ${err.message}`;
+  return err?.message || String(err);
+}
+
+async function abortStart(err) {
+  logEvent("local", "start_failed", { error: String(err?.message || err) });
+  console.error("[lume] Falha ao iniciar o atendimento:", err);
+  showAlert(friendlyStartError(err));
+  try {
+    await S.vad?.destroy();
+  } catch {
+    /* ignora */
+  }
+  S.micStream?.getTracks().forEach((t) => t.stop());
+  try {
+    S.ws?.close();
+  } catch {
+    /* ignora */
+  }
+  await S.ctx?.close().catch(() => {});
+  await S.testCtx?.close().catch(() => {});
+  Object.assign(S, { phase: "idle", vad: null, micStream: null, ws: null, ctx: null, outGain: null, testCtx: null, testDest: null });
+  showStartScreen();
+  refreshStatus();
+}
+
+/** Botão "Encerrar atendimento". */
+async function endByUser() {
+  if (S.phase !== "active") return;
+  S.phase = "ending";
+  const segs = activeSegments();
+  if (segs.length) stopSegments(segs).discarded.forEach(sendDiscarded);
+  send({ type: "end_session" });
+  refreshStatus();
+  await Promise.race([S.sessionEnded.promise, sleep(END_SESSION_TIMEOUT_MS)]);
+  await finishSession({ drain: false });
+}
+
+/** Encerramento único (botão, session_ended do servidor ou queda da conexão). */
+function finishSession({ drain, error = null }) {
+  if (S.finishing) return S.finishing;
+  S.finishing = (async () => {
+    if (S.phase === "active") S.phase = "ending";
+    if (error) {
+      S.endedByError = true;
+      showAlert(error);
+    }
+    refreshStatus();
+    if (drain) await waitUntil(() => !agentSpeaking(), DRAIN_TIMEOUT_MS);
+    const leftovers = activeSegments();
+    if (leftovers.length) stopSegments(leftovers);
+
+    const blob = await stopRecording();
+    try {
+      await S.vad?.destroy(); // para o worklet e as trilhas do microfone
+    } catch (e) {
+      console.warn("[lume] Falha ao encerrar o VAD:", e);
+    }
+    S.micStream?.getTracks().forEach((t) => t.stop());
+    if (S.ws && S.ws.readyState <= WebSocket.OPEN) S.ws.close(1000, "fim do atendimento");
+    await uploadRecording(blob);
+
+    S.phase = "ended";
+    logEvent("local", "session_finished", { resolution: S.resolution, error });
+    refreshStatus();
+    renderEnded();
+  })();
+  return S.finishing;
+}
+
+function onAudioContextStateChange() {
+  if (!S.ctx) return;
+  logEvent("local", "audio_context_state", { state: S.ctx.state });
+  if (S.ctx.state !== "running" && (S.phase === "active" || S.phase === "starting") && S.ctx.state !== "closed") {
+    showAlert("O navegador suspendeu o áudio. Clique em qualquer lugar da página para retomar.", "info");
+    document.addEventListener("click", () => S.ctx?.resume().then(hideAlert).catch(() => {}), { once: true });
+  }
+}
+
+// =====================================================================================
+// 9. Gravação da sessão (voz do agente + microfone) → POST /api/sessions/<id>/recording
+// =====================================================================================
+function startRecording() {
+  try {
+    if (typeof MediaRecorder === "undefined") throw new Error("MediaRecorder indisponível");
+    const mime = ["audio/webm;codecs=opus", "audio/webm"].find((t) => MediaRecorder.isTypeSupported(t));
+    if (!mime) throw new Error("navegador não grava audio/webm");
+    const dest = S.ctx.createMediaStreamDestination();
+    S.outGain.connect(dest); // voz do agente (depois do ducking, como o cliente ouviu)
+    S.ctx.createMediaStreamSource(S.micStream).connect(dest); // microfone (ou microfone de teste)
+    S.recChunks = [];
+    S.recorder = new MediaRecorder(dest.stream, { mimeType: mime });
+    S.recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size) S.recChunks.push(e.data);
+    };
+    S.recorder.start(1000);
+    logEvent("local", "recording_started", { mime });
+  } catch (err) {
+    S.recorder = null;
+    console.warn("[lume] Gravação da sessão desativada:", err);
+  }
+}
+
+async function stopRecording() {
+  const rec = S.recorder;
+  if (!rec) return null;
+  if (rec.state !== "inactive") {
+    await new Promise((resolve) => {
+      rec.addEventListener("stop", resolve, { once: true });
+      rec.stop();
+    });
+  }
+  return new Blob(S.recChunks, { type: "audio/webm" });
+}
+
+async function uploadRecording(blob) {
+  if (!blob || !blob.size || !S.sessionId) return;
+  recordingInfo = { bytes: blob.size, status: null };
+  try {
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(S.sessionId)}/recording`, {
+      method: "POST",
+      headers: { "Content-Type": "audio/webm" },
+      body: blob,
+    });
+    recordingInfo.status = resp.status;
+    recordingInfo.response = await resp.json().catch(() => null);
+    logEvent("local", "recording_uploaded", { ...recordingInfo });
+    if (!resp.ok) console.warn("[lume] Upload da gravação respondeu HTTP", resp.status);
+  } catch (err) {
+    recordingInfo.error = String(err);
+    console.warn("[lume] Falha ao enviar a gravação da sessão:", err);
+  }
+}
+
+// =====================================================================================
+// 10. Interface
+// =====================================================================================
+const STATUS_TEXT = {
+  idle: ["Pronto", ""],
+  connecting: ["Conectando…", "Preparando microfone, detector de voz e conexão."],
+  listening: ["Ouvindo", "Pode falar."],
+  thinking: ["Pensando", "Processando sua solicitação…"],
+  speaking: ["Falando", "Fale a qualquer momento para interromper."],
+  ending: ["Encerrando…", ""],
+  ended: ["Atendimento encerrado", ""],
+  offline: ["Desconectado", "A conexão com o servidor caiu."],
+};
+
+/**
+ * Estado exibido. "Falando" vem do que está REALMENTE tocando aqui (o servidor manda "listening"
+ * quando termina de enviar o áudio, não quando ele termina de tocar). Sem áudio tocando, vale o
+ * status do servidor; entre segmentos (ex.: consultando uma ferramenta) mostra "Pensando".
+ */
+function computeStatus() {
+  if (S.phase === "idle") return "idle";
+  if (S.phase === "starting") return "connecting";
+  if (S.phase === "ended") return S.endedByError ? "offline" : "ended";
+  if (agentSpeaking()) return "speaking";
+  if (S.phase === "ending") return "ending";
+  return S.serverStatus === "listening" ? "listening" : "thinking";
+}
+
+function refreshStatus() {
+  $("endBtn").disabled = S.phase !== "active";
+  $("textInput").disabled = S.phase !== "active";
+  const status = computeStatus();
+  if (status === S.status) return;
+  S.status = status;
+  logEvent("local", "status", { value: status });
+  const [label, hint] = STATUS_TEXT[status] || [status, ""];
+  $("statusOrb").dataset.status = status;
+  $("statusLabel").textContent = label;
+  $("statusHint").textContent = hint;
+  $("callActions").hidden = status === "ended" || status === "offline";
+  for (const w of [...statusWaiters]) {
+    if (w.value === status) {
+      clearTimeout(w.timer);
+      statusWaiters.delete(w);
+      w.resolve(status);
+    }
+  }
+}
+
+function showAlert(text, kind = "error") {
+  const el = $("alert");
+  el.textContent = text;
+  el.classList.toggle("is-info", kind === "info");
+  el.hidden = false;
+}
+
+function hideAlert() {
+  $("alert").hidden = true;
+}
+
+function showCallScreen() {
+  $("startScreen").hidden = true;
+  $("callScreen").hidden = false;
+  $("endedPanel").hidden = true;
+}
+
+function showStartScreen() {
+  $("callScreen").hidden = true;
+  $("startScreen").hidden = false;
+  $("startBtn").disabled = false;
+  $("conversation").replaceChildren();
+  $("sessionInfo").hidden = true;
+}
+
+function renderSessionInfo(cliente) {
+  const info = $("sessionInfo");
+  const nome = cliente?.nome || CLIENTES[S.clienteId]?.nome || "";
+  const strong = document.createElement("strong");
+  strong.textContent = nome;
+  const code = document.createElement("code");
+  code.textContent = S.sessionId;
+  info.replaceChildren(strong, ` · ${cliente?.id || S.clienteId} · sessão `, code);
+  info.hidden = false;
+}
+
+function renderUserSpeaking() {
+  $("userSpeaking").hidden = !S.speech;
+}
+
+function renderEnded() {
+  const parts = ["Atendimento encerrado."];
+  if (S.resolution) parts.push(`Resultado registrado: ${S.resolution}.`);
+  if (S.endedByError) parts.push("A conexão foi perdida.");
+  $("endedText").textContent = parts.join(" ");
+  $("endedPanel").hidden = false;
+  $("callActions").hidden = true;
+}
+
+function appendMessage(li) {
+  const conv = $("conversation");
+  conv.append(li);
+  conv.scrollTop = conv.scrollHeight;
+}
+
+function makeBubble(cls) {
+  const li = document.createElement("li");
+  li.className = `msg ${cls}`;
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  const text = document.createElement("p");
+  text.className = "text";
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  bubble.append(text, meta);
+  li.append(bubble);
+  return { li, text, meta, stateTag: null };
+}
+
+function addTag(meta, label, cls = "") {
+  const tag = document.createElement("span");
+  tag.className = `tag ${cls}`.trim();
+  tag.textContent = label;
+  meta.append(tag);
+  return tag;
+}
+
+function addMetric(meta, label, ms, title) {
+  const span = document.createElement("span");
+  span.className = "metric";
+  span.title = title;
+  const strong = document.createElement("strong");
+  strong.textContent = `${Math.round(ms)} ms`;
+  span.append(`${label}: `, strong);
+  meta.append(span);
+}
+
+function addSystemNote(text) {
+  const li = document.createElement("li");
+  li.className = "msg msg-system";
+  li.textContent = text;
+  appendMessage(li);
+}
+
+const userBubbles = new Map(); // utterance_id → bolha
+
+function addUserBubble(utteranceId, text, source) {
+  const b = makeBubble("msg-user");
+  if (text === null) {
+    b.li.classList.add("is-pending");
+    b.text.textContent = "…";
+  } else {
+    b.text.textContent = text;
+  }
+  if (source === "texto") addTag(b.meta, "texto");
+  userBubbles.set(utteranceId, b);
+  appendMessage(b.li);
+  return b;
+}
+
+function onTranscript(m) {
+  const b = userBubbles.get(m.utterance_id) || addUserBubble(m.utterance_id, null, "voz");
+  b.li.classList.remove("is-pending");
+  b.text.textContent = m.text?.trim() ? m.text : "(áudio não compreendido)";
+  if (m.low_confidence) addTag(b.meta, "baixa confiança", "tag-warn");
+  if (typeof m.stt_ms === "number") addMetric(b.meta, "transcrição", m.stt_ms, "Tempo do STT, medido no relógio do servidor.");
+}
+
+function addAgentBubble(seg) {
+  const b = makeBubble("msg-agent is-pending");
+  b.text.textContent = seg.text;
+  b.li.dataset.segmentId = seg.segment_id;
+  const kindLabel = KIND_LABELS[seg.kind] || (seg.kind !== "resposta" ? seg.kind : null);
+  if (kindLabel) addTag(b.meta, kindLabel, "tag-kind");
+  appendMessage(b.li);
+  return b;
+}
+
+const SEGMENT_STATE_TAGS = { interrupted: "interrompido", discarded: "não reproduzido", empty: "sem áudio" };
+
+function renderSegment(seg) {
+  if (!seg.el) return;
+  seg.el.li.className = `msg msg-agent is-${seg.state}`;
+  const label = SEGMENT_STATE_TAGS[seg.state];
+  if (label && !seg.el.stateTag) seg.el.stateTag = addTag(seg.el.meta, label, "tag-warn");
+  else if (label) seg.el.stateTag.textContent = label;
+}
+
+function sendText(text) {
+  const clean = String(text ?? "").trim();
+  if (!clean || S.phase !== "active") return false;
+  if (!send({ type: "text_input", text: clean })) return false;
+  addUserBubble(newId("txt"), clean, "texto");
+  S.pendingMetric = null; // "primeiro áudio" só é medido a partir de fala
+  S.serverStatus = "thinking";
+  refreshStatus();
+  return true;
+}
+
+function initUi() {
+  $("testmicBadge").hidden = !TEST_MIC;
+  $("startBtn").addEventListener("click", () => {
+    const clienteId = document.querySelector('input[name="cliente"]:checked')?.value || "C-100231";
+    $("startBtn").disabled = true;
+    startSession(clienteId).catch(() => {}); // o erro já aparece na tela
+  });
+  $("endBtn").addEventListener("click", () => endByUser());
+  $("restartBtn").addEventListener("click", () => location.reload());
+  $("textForm").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (sendText($("textInput").value)) $("textInput").value = "";
+  });
+  initFaultPanel();
+}
+
+// =====================================================================================
+// 11. Modo demonstração: injeção de falhas na API simulada (PUT/GET/DELETE /api/faults)
+// =====================================================================================
+const faultRules = [];
+
+function renderFaultRules() {
+  const ul = $("faultRules");
+  ul.replaceChildren();
+  if (!faultRules.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "Nenhuma regra na lista. Adicione regras e clique em “Aplicar regras”.";
+    ul.append(li);
+    return;
+  }
+  faultRules.forEach((rule, i) => {
+    const li = document.createElement("li");
+    const code = document.createElement("code");
+    code.textContent = JSON.stringify(rule);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-ghost btn-sm";
+    btn.textContent = "Remover";
+    btn.setAttribute("aria-label", `Remover regra ${rule.endpoint} ${rule.mode}`);
+    btn.addEventListener("click", () => {
+      faultRules.splice(i, 1);
+      renderFaultRules();
+    });
+    li.append(code, btn);
+    ul.append(li);
+  });
+}
+
+async function callFaults(method, body) {
+  const out = $("faultResult");
+  out.textContent = `${method} /api/faults …`;
+  try {
+    const init = { method };
+    if (body !== undefined) {
+      init.headers = { "Content-Type": "application/json" };
+      init.body = JSON.stringify(body);
+    }
+    const resp = await fetch("/api/faults", init);
+    const raw = await resp.text();
+    let shown = raw;
+    try {
+      shown = JSON.stringify(JSON.parse(raw), null, 2);
+    } catch {
+      /* resposta não é JSON */
+    }
+    const sent = body !== undefined ? `enviado: ${JSON.stringify(body)}\n` : "";
+    out.textContent = `${method} /api/faults → HTTP ${resp.status}\n${sent}${shown}`;
+    logEvent("local", "faults", { method, status: resp.status, body });
+    return resp.ok;
+  } catch (err) {
+    out.textContent = `${method} /api/faults falhou: ${err.message}`;
+    return false;
+  }
+}
+
+function initFaultPanel() {
+  renderFaultRules();
+  $("faultForm").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const delay = Math.min(60000, Math.max(0, parseInt($("faultDelay").value, 10) || 0));
+    const times = Math.max(1, parseInt($("faultTimes").value, 10) || 1);
+    faultRules.push({ endpoint: $("faultEndpoint").value, mode: $("faultMode").value, delay_ms: delay, times });
+    renderFaultRules();
+  });
+  $("faultApply").addEventListener("click", () => callFaults("PUT", faultRules.map((r) => ({ ...r }))));
+  $("faultGet").addEventListener("click", () => callFaults("GET"));
+  $("faultClear").addEventListener("click", async () => {
+    if (await callFaults("DELETE")) {
+      faultRules.length = 0;
+      renderFaultRules();
+    }
+  });
+}
+
+// =====================================================================================
+// 12. Hooks de teste (Playwright dirige o caminho REAL de áudio)
+// =====================================================================================
+/**
+ * ?testmic=1: o "microfone" é um MediaStreamAudioDestinationNode de um AudioContext de teste.
+ * O VAD recebe esse stream pela opção getStream; injectAudio() toca áudio nele. Assim VAD,
+ * envio, reprodução e barge-in reais são exercitados sem getUserMedia.
+ */
+function ensureTestMic() {
+  if (!S.testCtx) {
+    S.testCtx = new AudioContext();
+    S.testDest = S.testCtx.createMediaStreamDestination();
+  }
+  if (S.testCtx.state === "suspended") S.testCtx.resume().catch(() => {});
+  return S.testDest.stream;
+}
+
+/**
+ * Toca áudio no microfone de teste. `input`: URL (wav/mp3/ogg…) ou Float32Array/array de amostras.
+ * Resolve quando o áudio injetado terminou de "falar": {start_ms, end_ms, duration_ms} (performance.now()).
+ */
+async function injectAudio(input, sampleRate = STT_SAMPLE_RATE) {
+  if (!TEST_MIC) throw new Error("injectAudio requer a página aberta com ?testmic=1");
+  ensureTestMic();
+  const resumed = await Promise.race([S.testCtx.resume().then(() => true), sleep(2000).then(() => false)]);
+  if (!resumed || S.testCtx.state !== "running") {
+    throw new Error("AudioContext de teste suspenso: chame após um gesto do usuário (ou use --autoplay-policy=no-user-gesture-required)");
+  }
+  let buffer;
+  if (typeof input === "string") {
+    const resp = await fetch(input);
+    if (!resp.ok) throw new Error(`injectAudio: HTTP ${resp.status} ao baixar ${input}`);
+    buffer = await S.testCtx.decodeAudioData(await resp.arrayBuffer());
+  } else {
+    const data = input instanceof Float32Array ? input : Float32Array.from(input);
+    buffer = S.testCtx.createBuffer(1, data.length, sampleRate);
+    buffer.copyToChannel(data, 0);
+  }
+  const src = S.testCtx.createBufferSource();
+  src.buffer = buffer;
+  src.connect(S.testDest);
+  return new Promise((resolve) => {
+    const startMs = performance.now();
+    logEvent("local", "inject_start", { duration_ms: r1(buffer.duration * 1000) });
+    src.onended = () => {
+      const endMs = performance.now();
+      logEvent("local", "inject_end", {});
+      resolve({ start_ms: r1(startMs), end_ms: r1(endMs), duration_ms: r1(buffer.duration * 1000) });
+    };
+    src.start();
+  });
+}
+
+function state() {
+  refreshStatus();
+  return {
+    status: S.status,
+    phase: S.phase,
+    serverStatus: S.serverStatus,
+    sessionId: S.sessionId,
+    playing: hasActiveAudio(),
+    queuedSegments: activeSegments().length,
+    cancelledResponses: [...S.cancelledResponses],
+    userSpeaking: Boolean(S.speech),
+    gain: S.outGain ? S.outGain.gain.value : 1,
+  };
+}
+
+function waitForStatus(value, timeoutMs = 10000) {
+  refreshStatus();
+  if (S.status === value) return Promise.resolve(value);
+  return new Promise((resolve, reject) => {
+    const waiter = { value, resolve };
+    waiter.timer = setTimeout(() => {
+      statusWaiters.delete(waiter);
+      reject(new Error(`waitForStatus("${value}") expirou após ${timeoutMs} ms (estado atual: ${S.status})`));
+    }, timeoutMs);
+    statusWaiters.add(waiter);
+  });
+}
+
+window.__lume = {
+  start: (clienteId = "C-100231", origin = DEFAULT_ORIGIN) => startSession(clienteId, origin),
+  injectAudio,
+  events,
+  metrics,
+  state,
+  waitForStatus,
+  sendText,
+  end: () => endByUser(),
+  get recording() {
+    return recordingInfo;
+  },
+  config: {
+    testMic: TEST_MIC,
+    vadWeb: VAD_WEB_VERSION,
+    onnxruntimeWeb: ORT_VERSION,
+    model: VAD_MODEL,
+    positiveSpeechThreshold: POSITIVE_SPEECH_THRESHOLD,
+    negativeSpeechThreshold: NEGATIVE_SPEECH_THRESHOLD,
+    redemptionMs: REDEMPTION_MS,
+    minSpeechMs: MIN_SPEECH_MS,
+    preSpeechPadMs: PRE_SPEECH_PAD_MS,
+    duckGain: DUCK_GAIN,
+  },
+};
+
+initUi();
+refreshStatus();

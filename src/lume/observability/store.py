@@ -98,10 +98,26 @@ CREATE TABLE IF NOT EXISTS eval_results (
     evidence      TEXT NOT NULL           -- JSON: ids de eventos, valores medidos
 );
 CREATE INDEX IF NOT EXISTS ix_eval_results_run ON eval_results(run_id);
+
+CREATE TABLE IF NOT EXISTS eval_scenarios (
+    run_id        TEXT NOT NULL,
+    scenario_id   TEXT NOT NULL,
+    session_id    TEXT,
+    categoria     TEXT NOT NULL,
+    jornada       TEXT,
+    caminho       TEXT NOT NULL,          -- caminho executado: audio | texto
+    multiturno    INTEGER NOT NULL,
+    global_status TEXT NOT NULL,          -- aprovado | reprovado | nao_observado | erro
+    criticas      TEXT NOT NULL,          -- JSON: avaliadores críticos reprovados
+    dimensoes     TEXT NOT NULL,          -- JSON: dimensão -> status
+    duration_ms   REAL,
+    PRIMARY KEY (run_id, scenario_id)
+);
 """
 
 # --- sanitização (R-21, R-36) ---------------------------------------------------------------
-_PAN = re.compile(r"\b(?:\d[ .-]?){13,19}\b")
+# (?<!-): protocolos como LUM-20261203-323361 têm 14 dígitos e não são número de cartão
+_PAN = re.compile(r"\b(?<!-)(?:\d[ .-]?){13,19}\b")
 _SECRET_KEYS = {"senha", "cvv", "codigo_seguranca", "api_key", "authorization", "token"}
 
 

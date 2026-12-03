@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -18,6 +19,7 @@ from lume.agent.state import Card, Operation, SessionState
 from lume.kb.retriever import KnowledgeBase
 
 Emit = Callable[[str, dict], None]
+LOCAL_TOOLS = {"propor_bloqueio", "buscar_conhecimento"}  # executadas na aplicação, sem chamar a API
 
 
 class ToolExecutor:
@@ -27,7 +29,22 @@ class ToolExecutor:
     async def run(self, st: SessionState, name: str, args: Any, card: Card | None) -> tuple[dict, bool]:
         """Retorna (resultado para o modelo, is_error)."""
         handler = getattr(self, f"_{name}")
-        return await handler(st, args, card)
+        if name not in LOCAL_TOOLS:
+            return await handler(st, args, card)  # ferramentas da API registram o próprio tool_call
+        t0 = time.perf_counter()
+        result, is_error = await handler(st, args, card)
+        self.emit(
+            "tool_call",
+            {
+                "tool": name,
+                "args": args.model_dump(),
+                "outcome": "erro" if is_error else "ok",
+                "duration_ms": round((time.perf_counter() - t0) * 1000, 1),
+                "attempts": 1,
+                "local": True,
+            },
+        )
+        return result, is_error
 
     def _log(self, name: str, args: dict, out: ToolOutcome, extra: dict | None = None) -> None:
         self.emit(

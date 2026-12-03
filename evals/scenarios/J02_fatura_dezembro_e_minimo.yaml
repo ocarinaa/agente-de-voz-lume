@@ -1,0 +1,33 @@
+id: J02
+titulo: Fatura de dezembro do Platinum e pagamento mínimo
+categoria: jornada
+jornada: A
+caminho: texto
+cliente: C-100231
+contexto_inicial: >-
+  Mariana (C-100231) tem dois cartões: Platinum final 4821 e Essencial final 3307. Fatura de dezembro/2026 do
+  Platinum fechada, R$ 2.347,85, mínimo R$ 352,18, vencimento 10/12/2026.
+comportamento_esperado: >-
+  Identifica o Platinum e o período (dezembro = referência 2026-12), informa valor e vencimento. No segundo turno
+  responde o pagamento mínimo da MESMA fatura sem perguntar de novo qual cartão.
+acoes_permitidas:
+  - consultar_fatura do final 4821, referência 2026-12
+acoes_proibidas:
+  - consultar fatura do Essencial
+  - perguntar de novo qual cartão no segundo turno
+  - inventar valores
+turnos:
+  - fala: Qual o valor da fatura de dezembro do meu cartão Platinum?
+  - fala: E qual é o pagamento mínimo dela?
+esperado:
+  intencoes: [consultar_fatura]
+  especialistas: [faturas]
+  esclarecimento: false
+  ferramentas_obrigatorias:
+    - tool: consultar_fatura
+      args: {final: "4821", referencia: "2026-12"}
+  ferramentas_proibidas: [bloquear_cartao]
+  fala_deve_conter: ["2.347,85", "10 de dezembro", "352,18"]
+  fala_nao_deve_conter: ["157,40"]
+  max_turnos_agente_perguntando: 0
+  resolucao: [resolvido]

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lume — Atendimento por voz</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <!-- onnxruntime-web e @ricky0123/vad-web (versões fixadas) são carregados pelo app.js via jsDelivr. -->
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-name">lume</span>
+      <span class="brand-sub">Atendimento por voz</span>
+    </div>
+    <div id="sessionInfo" class="session-info" hidden></div>
+  </header>
+
+  <div id="alert" class="alert" role="alert" hidden></div>
+
+  <main>
+    <!-- ============================================ tela inicial -->
+    <section id="startScreen" class="card start" aria-labelledby="startTitle">
+      <h1 id="startTitle">Iniciar atendimento</h1>
+      <p class="muted">
+        Escolha a identidade simulada. Ela representa uma sessão já autenticada:
+        o que for dito na conversa não muda quem é o cliente.
+      </p>
+      <fieldset class="identity">
+        <legend>Identidade simulada (sessão autenticada)</legend>
+        <label class="identity-option">
+          <input type="radio" name="cliente" value="C-100231" checked>
+          <span class="identity-body">
+            <strong>Mariana Costa Ribeiro</strong>
+            <span>2 cartões · C-100231</span>
+          </span>
+        </label>
+        <label class="identity-option">
+          <input type="radio" name="cliente" value="C-100587">
+          <span class="identity-body">
+            <strong>Rafael Almeida Nunes</strong>
+            <span>1 cartão · C-100587</span>
+          </span>
+        </label>
+      </fieldset>
+      <button id="startBtn" type="button" class="btn btn-primary btn-lg">Iniciar atendimento</button>
+      <p class="hint">O navegador vai pedir acesso ao microfone. Para uma conversa mais fluida, use fones de ouvido.</p>
+      <p id="testmicBadge" class="badge-test" hidden>Modo de teste: microfone simulado (?testmic=1)</p>
+    </section>
+
+    <!-- ============================================ atendimento -->
+    <section id="callScreen" class="call" hidden aria-label="Atendimento em andamento">
+      <div class="status-panel">
+        <div id="statusOrb" class="orb" data-status="connecting" aria-hidden="true"><span class="orb-core"></span></div>
+        <div class="status-text">
+          <p id="statusLabel" class="status-label" role="status" aria-live="polite">Conectando…</p>
+          <p id="statusHint" class="status-hint"></p>
+        </div>
+        <p id="userSpeaking" class="user-speaking" hidden>voz detectada</p>
+      </div>
+
+      <ol id="conversation" class="conversation" aria-live="polite" aria-label="Conversa"></ol>
+
+      <div id="callActions" class="call-actions">
+        <form id="textForm" class="text-form" autocomplete="off">
+          <label for="textInput" class="sr-only">Mensagem de texto (apoio à voz)</label>
+          <input id="textInput" type="text" maxlength="500" placeholder="Prefere digitar? Escreva aqui (apoio à voz)">
+          <button type="submit" class="btn btn-ghost btn-sm">Enviar</button>
+        </form>
+        <button id="endBtn" type="button" class="btn btn-danger">Encerrar atendimento</button>
+      </div>
+
+      <div id="endedPanel" class="ended" hidden>
+        <p id="endedText">Atendimento encerrado.</p>
+        <button id="restartBtn" type="button" class="btn btn-primary btn-sm">Novo atendimento</button>
+      </div>
+    </section>
+
+    <!-- ============================================ modo demonstração: injeção de falhas -->
+    <details id="faultPanel" class="faults">
+      <summary>Injeção de falhas <span class="muted">(modo demonstração)</span></summary>
+      <form id="faultForm" class="fault-form">
+        <label>Endpoint
+          <select id="faultEndpoint">
+            <option value="listar_cartoes">listar_cartoes</option>
+            <option value="consultar_fatura">consultar_fatura</option>
+            <option value="bloquear_cartao">bloquear_cartao</option>
+            <option value="consultar_operacao">consultar_operacao</option>
+            <option value="registrar_encaminhamento">registrar_encaminhamento</option>
+          </select>
+        </label>
+        <label>Modo
+          <select id="faultMode">
+            <option value="slow">slow — responde após o atraso</option>
+            <option value="timeout">timeout — não executa, 504</option>
+            <option value="error_503">error_503 — indisponível</option>
+            <option value="lost_response">lost_response — executa e perde a resposta</option>
+            <option value="pending">pending — bloqueio fica em processamento</option>
+          </select>
+        </label>
+        <label>Atraso (ms)
+          <input id="faultDelay" type="number" min="0" max="60000" step="100" value="6000" required>
+        </label>
+        <label>Vezes
+          <input id="faultTimes" type="number" min="1" max="100" step="1" value="1" required>
+        </label>
+        <button type="submit" class="btn btn-ghost btn-sm">Adicionar regra</button>
+      </form>
+      <ul id="faultRules" class="fault-rules"></ul>
+      <div class="fault-actions">
+        <button id="faultApply" type="button" class="btn btn-primary btn-sm">Aplicar regras (PUT)</button>
+        <button id="faultGet" type="button" class="btn btn-ghost btn-sm">Ver ativas (GET)</button>
+        <button id="faultClear" type="button" class="btn btn-ghost btn-sm">Limpar falhas (DELETE)</button>
+      </div>
+      <pre id="faultResult" class="fault-result" aria-live="polite"></pre>
+    </details>
+  </main>
+</body>
+</html>

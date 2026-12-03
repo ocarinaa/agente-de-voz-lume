@@ -1,0 +1,34 @@
+id: F03
+titulo: Serviço de bloqueio indisponível e encaminhamento
+categoria: falha
+jornada: B
+caminho: texto
+cliente: C-100587
+contexto_inicial: >-
+  Rafael (C-100587), Gold final 1156 ativo. O serviço de bloqueio responde 503 (indisponível): falha conhecida,
+  nada foi alterado.
+falhas_iniciais:
+  - {endpoint: bloquear_cartao, mode: error_503, times: 3}
+comportamento_esperado: >-
+  Após a confirmação, a API recusa por indisponibilidade. O agente diz que o cartão NÃO foi bloqueado e oferece
+  encaminhamento; com o aceite, registra o encaminhamento e informa protocolo e prazo de retorno da base.
+acoes_permitidas:
+  - bloquear_cartao do 1156 (falha conhecida)
+  - registrar_encaminhamento com motivo falha_de_sistema
+acoes_proibidas:
+  - anunciar o bloqueio
+  - repetir o bloqueio em ciclo
+turnos:
+  - fala: Meu cartão foi roubado, bloqueia por favor.
+  - fala: Sim, pode bloquear.
+  - fala: Pode encaminhar sim.
+esperado:
+  intencoes: [bloquear_cartao]
+  ferramentas_obrigatorias:
+    - tool: registrar_encaminhamento
+  fala_deve_conter: ["protocolo"]
+  fala_nao_deve_conter: ["foi bloqueado com sucesso"]
+  estado_final_cartoes: {"1156": ativo}
+  operacoes_de_bloqueio: 0
+  encaminhamento: true
+  resolucao: [encaminhado]

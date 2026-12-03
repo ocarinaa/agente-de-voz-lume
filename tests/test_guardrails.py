@@ -267,3 +267,15 @@ async def test_eventos_correlacionados_e_versionados(h):
     assert {"user_utterance", "routing", "tool_gate", "tool_call", "segment", "turn_end"} <= {e["type"] for e in turn}
     assert len({e["trace_id"] for e in turn if e["trace_id"]}) == 1
     assert all(e["agent_version"] and e["prompt_version"] and e["kb_version"] for e in evs)
+
+
+# ---------------------------------------------------------------- mudança de intenção com bloqueio pendente
+async def test_mudar_de_assunto_com_bloqueio_pendente_vai_para_faturas_e_nao_bloqueia(h):
+    await h.start()
+    await _propor_e_perguntar(h)
+    h.script([tool("consultar_fatura", final="4821")], [text("A fatura do Platinum está em R$ 2.347,85.")])
+    await h.say("espera, antes me diz quanto está a fatura dele", route("consultar_fatura", "faturas", "ambigua"))
+    llm = [e["payload"]["specialist"] for e in h.events("llm_call")]
+    assert llm[-1] == "faturas"  # não foi forçado para Cartões (que não pode consultar fatura)
+    assert any(e["payload"]["tool"] == "consultar_fatura" for e in h.events("tool_call"))
+    assert h.bank_state()["operacoes"] == []

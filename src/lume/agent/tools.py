@@ -152,8 +152,9 @@ ALLOWLIST: dict[str, set[str]] = {
 }
 
 
-def anthropic_tools(specialist: str) -> list[dict]:
-    """Definições para a API, em ordem estável (bom para cache de prompt)."""
+def tool_definitions(specialist: str) -> list[dict]:
+    """Ferramentas do especialista (só as da allowlist), em ordem estável (bom para cache de prompt).
+    Formato neutro {name, description, input_schema, strict}; cada conector de LLM converte para o seu."""
     return [
         {"name": name, "description": spec["description"], "input_schema": spec["schema"], "strict": True}
         for name, spec in sorted(TOOLS.items())

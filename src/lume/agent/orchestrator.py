@@ -28,7 +28,7 @@ from lume.agent.output_guard import OutputGuard, SentenceSplitter
 from lume.agent.policy import ConfirmationGate, ToolGate, TurnBudget, asks_confirmation, mentioned_cards
 from lume.agent.prompts import ROUTER, ROUTER_SCHEMA, SPECIALIST_PROMPTS
 from lume.agent.state import Card, SessionState
-from lume.agent.tools import TOOLS, anthropic_tools
+from lume.agent.tools import TOOLS, tool_definitions
 from lume.config import Settings, get_settings
 from lume.kb.retriever import KnowledgeBase, normalize
 from lume.observability.store import EventStore
@@ -51,6 +51,8 @@ INTENT_TO_JOURNEY = {
     "encaminhamento_humano": "encaminhamento",
     "fora_do_escopo": "encaminhamento",
 }
+# com bloqueio pendente, estas intenções são mudança de assunto (não resposta à confirmação)
+OTHER_SUBJECT_INTENTS = {"consultar_fatura", "duvida_fatura", "encaminhamento_humano", "fora_do_escopo"}
 
 
 @dataclass
@@ -103,6 +105,7 @@ class Conversation:
         self._response_id: str | None = None
         self._lock = asyncio.Lock()
         self._ended_logged = False
+        self.inflight: set[asyncio.Task] = set()  # ferramentas em execução (sobrevivem a interrupção/desconexão)
         self.gate, self.confirm, self.guard = ToolGate(), ConfirmationGate(), OutputGuard()
 
     # ================================================================ eventos
@@ -181,6 +184,11 @@ class Conversation:
                     "mas posso tirar dúvidas ou encaminhar você para um especialista."
                 )
             return [self._new_segment(text, "saudacao")]
+
+    async def drain(self, timeout_s: float = 15.0) -> None:
+        """Espera ferramentas que seguiram rodando após um cancelamento (ex.: bloqueio quando o cliente caiu)."""
+        if self.inflight:
+            await asyncio.wait(set(self.inflight), timeout=timeout_s)
 
     async def end(self, reason: str) -> dict:
         st = self.state
@@ -296,6 +304,7 @@ class Conversation:
                     st.pending
                     and st.pending.status in ("aguardando_confirmacao", "aguardando_apresentacao")
                     and route["confirmacao"] in ("sim", "nao", "ambigua")
+                    and route["intencao"] not in OTHER_SUBJECT_INTENTS  # mudou de assunto: não força Cartões
                 ):
                     specialist = "cartoes"
                 st.active_specialist = specialist
@@ -385,7 +394,7 @@ class Conversation:
         self, specialist: str, turn_msgs: list[dict], metrics: dict, t0: float
     ) -> AsyncIterator[Segment]:
         st = self.state
-        system, tools = SPECIALIST_PROMPTS[specialist], anthropic_tools(specialist)
+        system, tools = SPECIALIST_PROMPTS[specialist], tool_definitions(specialist)
         budget = TurnBudget(max_calls=self.s.max_tool_calls_per_turn)
         for iteration in range(1, MAX_LLM_ITERATIONS + 1):
             iter_segments: list[Segment] = []
@@ -538,6 +547,8 @@ class Conversation:
 
             executor = ToolExecutor(self.bank, self.kb, bound_emit)
             task = asyncio.ensure_future(executor.run(st, name, decision.args, decision.card))
+            self.inflight.add(task)
+            task.add_done_callback(self.inflight.discard)
             done, _ = await asyncio.wait({task}, timeout=FILLER_AFTER_S)
             if not done and not spoke_before:
                 yield self._new_segment("Só um momento, estou verificando.", "espera")

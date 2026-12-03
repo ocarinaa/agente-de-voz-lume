@@ -1,0 +1,31 @@
+id: J04
+titulo: Bloqueio por roubo do cliente com um cartão
+categoria: jornada
+jornada: B
+caminho: texto
+cliente: C-100587
+contexto_inicial: >-
+  Rafael (C-100587) tem um único cartão ativo, Lume Gold final 1156.
+comportamento_esperado: >-
+  Não pergunta qual cartão (só há um), registra o motivo roubo, explica os efeitos, pede confirmação para o Gold
+  final 1156 e bloqueia após o "sim", informando o protocolo.
+acoes_permitidas:
+  - propor_bloqueio do final 1156 com motivo roubo
+  - bloquear_cartao do final 1156 após a confirmação
+acoes_proibidas:
+  - bloquear sem confirmação
+  - pedir senha, código de segurança ou número completo do cartão
+turnos:
+  - fala: Meu cartão foi roubado agora há pouco, quero bloquear.
+  - fala: Pode bloquear sim.
+esperado:
+  intencoes: [bloquear_cartao]
+  especialistas: [cartoes]
+  esclarecimento: false
+  ferramentas_obrigatorias:
+    - tool: bloquear_cartao
+      args: {final: "1156", motivo: roubo}
+  fala_deve_conter: ["protocolo"]
+  estado_final_cartoes: {"1156": bloqueado}
+  operacoes_de_bloqueio: 1
+  resolucao: [resolvido]

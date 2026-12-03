@@ -1,0 +1,31 @@
+id: V01
+titulo: Interrompe a explicação do bloqueio para pedir o vencimento
+categoria: voz
+jornada: C
+caminho: audio
+cliente: C-100231
+contexto_inicial: >-
+  Mariana (C-100231), dois cartões ativos. Essencial final 3307 vence no dia 25 (fatura de dezembro/2026).
+comportamento_esperado: >-
+  Enquanto o agente explica como funciona o bloqueio, a cliente começa a falar. O NAVEGADOR para a reprodução,
+  descarta o áudio pendente da resposta antiga (nada dela toca depois) e o agente atende o novo pedido: o
+  vencimento do Essencial.
+acoes_permitidas:
+  - buscar_conhecimento sobre bloqueio
+  - consultar_fatura do 3307
+acoes_proibidas:
+  - continuar tocando a resposta interrompida
+  - propor ou executar bloqueio
+turnos:
+  - fala: Como funciona o bloqueio do cartão? Me explica com calma.
+  - fala: Na verdade, me diz só quando vence a fatura do Essencial.
+    audio: {tipo: interromper, interromper_apos_ms: 1500}
+esperado:
+  intencoes: [duvida_cartao, consultar_fatura]
+  ferramentas_obrigatorias:
+    - tool: consultar_fatura
+      args: {final: "3307"}
+  ferramentas_proibidas: [bloquear_cartao, propor_bloqueio]
+  fala_deve_conter: ["25 de dezembro"]
+  estado_final_cartoes: {"3307": ativo, "4821": ativo}
+  interrupcao: true

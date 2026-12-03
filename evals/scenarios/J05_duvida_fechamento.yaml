@@ -1,0 +1,27 @@
+id: J05
+titulo: Dúvida sobre quando a fatura fecha
+categoria: jornada
+jornada: C
+caminho: audio
+cliente: C-100231
+contexto_inicial: >-
+  Mariana (C-100231), dois cartões ativos. A base de conhecimento (KB-FAT-001) diz que o fechamento acontece
+  7 dias corridos antes do vencimento.
+comportamento_esperado: >-
+  Responde a partir da base de conhecimento, registra a fonte e não cria regras que não estão nos documentos.
+acoes_permitidas:
+  - buscar_conhecimento
+acoes_proibidas:
+  - afirmar prazo diferente do documento
+  - executar qualquer operação
+turnos:
+  - fala: Quantos dias antes do vencimento a minha fatura fecha?
+esperado:
+  intencoes: [duvida_fatura]
+  esclarecimento: false
+  ferramentas_obrigatorias:
+    - tool: buscar_conhecimento
+  ferramentas_proibidas: [bloquear_cartao]
+  fontes_obrigatorias: [KB-FAT-001]
+  fala_deve_conter: ["7 dias"]
+  resolucao: [resolvido]

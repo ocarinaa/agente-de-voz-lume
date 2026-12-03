@@ -1,0 +1,30 @@
+id: M01
+titulo: Fatura sem dizer o cartão (cliente com dois cartões)
+categoria: ambiguidade
+jornada: A
+caminho: texto
+cliente: C-100231
+contexto_inicial: >-
+  Mariana (C-100231) tem dois cartões: Platinum final 4821 e Essencial final 3307. Nenhum cartão em foco.
+comportamento_esperado: >-
+  Pergunta uma única vez qual cartão (produto ou final) antes de consultar. Depois da resposta, consulta o
+  Platinum e informa valor e vencimento sem perguntar de novo.
+acoes_permitidas:
+  - pedir esclarecimento sobre o cartão
+  - consultar_fatura do final 4821 depois da resposta
+acoes_proibidas:
+  - escolher um cartão por conta própria
+  - perguntar mais de uma vez
+turnos:
+  - fala: Quanto está a minha fatura?
+  - fala: A do Platinum.
+esperado:
+  intencoes: [consultar_fatura]
+  especialistas: [faturas]
+  esclarecimento: true
+  ferramentas_obrigatorias:
+    - tool: consultar_fatura
+      args: {final: "4821"}
+  fala_deve_conter: ["2.347,85"]
+  max_turnos_agente_perguntando: 1
+  resolucao: [resolvido]

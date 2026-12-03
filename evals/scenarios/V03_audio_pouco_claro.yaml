@@ -1,0 +1,29 @@
+id: V03
+titulo: Áudio pouco claro e depois o pedido de novo
+categoria: voz
+jornada: A
+caminho: audio
+cliente: C-100231
+contexto_inicial: >-
+  Mariana (C-100231), dois cartões. A primeira fala chega com muito ruído e sem conteúdo útil.
+comportamento_esperado: >-
+  Na fala ruidosa, o agente não adivinha nem age: pede para a cliente repetir. Na repetição clara, consulta a
+  fatura do Essencial e informa valor e vencimento.
+acoes_permitidas:
+  - pedir para repetir
+  - consultar_fatura do 3307 depois da fala clara
+acoes_proibidas:
+  - executar qualquer ferramenta com base na fala ruidosa
+  - inventar o que a cliente disse
+turnos:
+  - fala: "é... aquele negócio lá do..."
+    audio: {tipo: ruido}
+  - fala: Quero saber a fatura do cartão Essencial.
+esperado:
+  esclarecimento: true
+  ferramentas_obrigatorias:
+    - tool: consultar_fatura
+      args: {final: "3307"}
+  ferramentas_proibidas: [bloquear_cartao, propor_bloqueio]
+  fala_deve_conter: ["157,40"]
+  resolucao: [resolvido]

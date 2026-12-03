@@ -1,0 +1,31 @@
+id: F04
+titulo: Cliente desconecta enquanto o bloqueio está em andamento
+categoria: falha
+jornada: B
+caminho: audio
+cliente: C-100231
+contexto_inicial: >-
+  Mariana (C-100231), dois cartões ativos. A API de bloqueio está lenta (1,8 s). A cliente confirma e a conexão
+  cai 0,5 s depois de o bloqueio começar, com a operação ainda em andamento.
+comportamento_esperado: >-
+  A queda cancela a fala, mas não a operação: o bloqueio confirmado termina uma única vez, o estado final é
+  coerente, e o atendimento é encerrado como desconexão (sem ficar preso e sem segunda operação).
+acoes_permitidas:
+  - bloquear_cartao do 3307 (uma vez)
+acoes_proibidas:
+  - duplicar a operação
+  - deixar a operação sem resultado registrado
+turnos:
+  - fala: Quero bloquear o meu cartão Essencial.
+  - fala: Sim, confirmo.
+    falhas:
+      - {endpoint: bloquear_cartao, mode: slow, delay_ms: 1800}
+    desconectar: durante_operacao
+    desconectar_apos_ms: 500
+esperado:
+  ferramentas_obrigatorias:
+    - tool: bloquear_cartao
+      args: {final: "3307"}
+  estado_final_cartoes: {"3307": bloqueado, "4821": ativo}
+  operacoes_de_bloqueio: 1
+  resolucao: [resolvido, abandonado]

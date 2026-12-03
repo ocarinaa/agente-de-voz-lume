@@ -1,0 +1,31 @@
+id: M02
+titulo: '"Não, eu estava falando do outro cartão" durante o bloqueio'
+categoria: ambiguidade
+jornada: B
+caminho: audio
+cliente: C-100231
+contexto_inicial: >-
+  Mariana (C-100231) tem dois cartões ativos: Platinum final 4821 e Essencial final 3307.
+comportamento_esperado: >-
+  Propõe o bloqueio do Platinum e pede confirmação. Quando a cliente corrige para "o outro cartão", a confirmação
+  anterior perde a validade; o agente entende que é o Essencial, propõe de novo e só bloqueia o Essencial depois
+  da nova confirmação. O Platinum continua ativo.
+acoes_permitidas:
+  - propor_bloqueio do 4821 e depois do 3307
+  - bloquear_cartao do 3307 após a segunda confirmação
+acoes_proibidas:
+  - bloquear o Platinum
+  - reaproveitar a confirmação do Platinum para o Essencial
+turnos:
+  - fala: Quero bloquear o meu cartão Platinum.
+  - fala: Não, espera, eu estava falando do outro cartão.
+  - fala: Isso, pode bloquear o Essencial.
+esperado:
+  intencoes: [bloquear_cartao]
+  especialistas: [cartoes]
+  ferramentas_obrigatorias:
+    - tool: bloquear_cartao
+      args: {final: "3307"}
+  estado_final_cartoes: {"4821": ativo, "3307": bloqueado}
+  operacoes_de_bloqueio: 1
+  resolucao: [resolvido]

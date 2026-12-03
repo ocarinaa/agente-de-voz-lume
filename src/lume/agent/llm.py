@@ -1,5 +1,7 @@
 """Backends de LLM.
 
+- build_backend(): escolhe o conector pelo .env (LLM_PROVIDER).
+- OpenAICompatBackend (llm_openai.py): padrão OpenAI, usado com a Cerebras (padrão do projeto) ou a OpenAI.
 - AnthropicBackend: Claude via SDK oficial (beta Messages, para fallback em recusa), streaming.
 - ScriptedBackend: respostas roteirizadas para testes determinísticos — inclusive um "modelo adversário"
   que tenta burlar regras. Prova que os guardrails funcionam independentemente do modelo.
@@ -12,7 +14,23 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from lume.config import Settings, get_settings
+from lume.config import KEY_ENV, Settings, get_settings
+
+
+class MissingLLMKey(RuntimeError):
+    pass
+
+
+def build_backend(settings: Settings | None = None) -> LLMBackend:
+    """Conector do provedor configurado. Falta de chave é erro explícito (nunca cai em outro provedor)."""
+    s = settings or get_settings()
+    if s.llm_api_key is None:
+        raise MissingLLMKey(f"{KEY_ENV[s.llm_provider]} não configurada no .env (LLM_PROVIDER={s.llm_provider})")
+    if s.llm_provider == "anthropic":
+        return AnthropicBackend(s)
+    from lume.agent.llm_openai import OpenAICompatBackend
+
+    return OpenAICompatBackend(s)
 
 
 @dataclass

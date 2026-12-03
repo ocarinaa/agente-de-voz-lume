@@ -1,0 +1,436 @@
+"""Servidor de voz: interface web + WebSocket que liga o navegador ao orquestrador.
+
+Por sessão WebSocket:
+  áudio da fala (PCM16 16 kHz, recortado pelo VAD no navegador) → STT → [espera se a fala parece incompleta]
+  → Conversation.handle_turn → cada Segment aprovado pela guarda → TTS em streaming → frames binários.
+
+Barge-in (R-10, R-14): quem para o áudio é o CLIENTE (medido lá). Ao receber `barge_in`, o servidor
+cancela a geração em andamento (o turno fecha o histórico com o que foi ouvido) e avisa `cancel_response`.
+Operações com efeito continuam (estão blindadas no orquestrador).
+Pausas (R-12): se a transcrição termina "pendurada" (ex.: "...do", "...e"), espera HOLD_INCOMPLETE_S por
+continuação; se outra fala chega enquanto o agente ainda pensa (nada tocado), as falas são unidas.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import re
+import struct
+import time
+import wave
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from lume.agent.bank_client import BankClient
+from lume.agent.llm import LLMBackend, build_backend
+from lume.agent.orchestrator import Conversation, Segment
+from lume.config import get_settings
+from lume.kb.retriever import get_kb, normalize
+from lume.observability.store import EventStore
+from lume.observability.telemetry import setup_tracing
+
+STATIC = Path(__file__).resolve().parent / "static"
+HOLD_INCOMPLETE_S = 1.5
+STT_SAMPLE_RATE = 16000
+_DANGLING = re.compile(r"\b(do|da|de|dos|das|o|a|os|as|e|que|pra|para|com|um|uma|meu|minha|no|na|em|mas|ou)$")
+
+CLIENTES = {
+    "C-100231": {"id": "C-100231", "nome": "Mariana Costa Ribeiro", "cartoes": 2},
+    "C-100587": {"id": "C-100587", "nome": "Rafael Almeida Nunes", "cartoes": 1},
+}
+
+
+class Services:
+    """Recursos caros compartilhados entre sessões (modelo de STT, TTS, clientes HTTP)."""
+
+    def __init__(self) -> None:
+        self.settings = get_settings()
+        self.store = EventStore(self.settings.events_db)
+        setup_tracing(self.store)
+        self.kb = get_kb()
+        self.stt: Any = None
+        self.tts: Any = None
+        self.tts_rate = 22050
+        self.backend_factory = None
+        self.origins: dict[str, str] = {}  # session_id -> origem (live | eval ...), sem misturar populações
+
+    async def load(self) -> None:
+        from lume.voice.stt import SpeechToText
+        from lume.voice.tts import TTS_SAMPLE_RATE, build_tts
+
+        self.stt = await asyncio.to_thread(SpeechToText, self.settings)
+        self.tts = await build_tts(self.settings)
+        self.tts_rate = TTS_SAMPLE_RATE
+
+    def backend(self) -> LLMBackend | None:
+        return build_backend(self.settings) if self.settings.llm_api_key else None
+
+
+services: Services | None = None
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global services
+    services = Services()
+    await services.load()
+    yield
+    if hasattr(services.tts, "aclose"):
+        await services.tts.aclose()
+
+
+app = FastAPI(title="Lume — atendimento por voz", lifespan=lifespan)
+
+
+# ===================================================================== API auxiliar
+@app.get("/api/health")
+async def health() -> dict:
+    s = services
+    return {
+        "stt": getattr(s.stt, "device", None) if s and s.stt else None,
+        "tts": getattr(s.tts, "name", None) if s and s.tts else None,
+        "llm": bool(s and s.settings.llm_api_key),
+        "llm_provider": s.settings.llm_provider if s else None,
+    }
+
+
+@app.get("/api/clientes")
+async def clientes() -> list[dict]:
+    return list(CLIENTES.values())
+
+
+async def _bank_control(method: str, path: str, body: Any = None) -> JSONResponse:
+    s = get_settings()
+    async with httpx.AsyncClient(base_url=s.bank_api_url, timeout=5) as c:
+        r = await c.request(method, path, json=body)
+    return JSONResponse(r.json(), status_code=r.status_code)
+
+
+@app.put("/api/faults")
+async def set_faults(request: Request) -> JSONResponse:
+    return await _bank_control("PUT", "/__control/faults", await request.json())
+
+
+@app.get("/api/faults")
+async def get_faults() -> JSONResponse:
+    return await _bank_control("GET", "/__control/faults")
+
+
+@app.delete("/api/faults")
+async def clear_faults() -> JSONResponse:
+    return await _bank_control("DELETE", "/__control/faults")
+
+
+@app.post("/api/sessions/{session_id}/recording")
+async def save_recording(session_id: str, request: Request) -> dict:
+    if not re.fullmatch(r"ses_[0-9a-f]{10}", session_id):
+        return {"ok": False}
+    folder = get_settings().audio_dir / session_id
+    folder.mkdir(parents=True, exist_ok=True)
+    data = await request.body()
+    (folder / "sessao.webm").write_bytes(data)
+    services.store.add_event(
+        type="recording_saved",
+        session_id=session_id,
+        origin=services.origins.get(session_id, "live"),
+        payload={"bytes": len(data), "arquivo": f"{session_id}/sessao.webm"},
+    )
+    return {"ok": True}
+
+
+# ===================================================================== sessão de voz
+class VoiceSession:
+    def __init__(
+        self,
+        ws: WebSocket,
+        svc: Services,
+        cliente_id: str,
+        origin: str,
+        backend: LLMBackend,
+        scenario_id: str | None = None,
+        run_id: str | None = None,
+    ) -> None:
+        self.ws, self.svc = ws, svc
+        self.conv = Conversation(
+            cliente_id=cliente_id,
+            backend=backend,
+            bank=BankClient(svc.settings),
+            kb=svc.kb,
+            store=svc.store,
+            channel="voice",
+            origin=origin,
+            scenario_id=scenario_id,
+            run_id=run_id,
+        )
+        svc.origins[self.conv.state.session_id] = origin  # para a gravação herdar a origem (R-37)
+        self.audio_dir = svc.settings.audio_dir / self.conv.state.session_id
+        self.audio_dir.mkdir(parents=True, exist_ok=True)
+        self.seq = 0
+        self.seg_by_id: dict[str, Segment] = {}
+        self.turn_task: asyncio.Task | None = None
+        self.hold_task: asyncio.Task | None = None
+        self.pending_header: dict | None = None
+        self.pending_text: list[str] = []
+        self.last_meta: dict = {}
+        self.played_in_turn = False
+        self.send_lock = asyncio.Lock()
+
+    # ---------- envio ----------
+    async def send_json(self, obj: dict) -> None:
+        async with self.send_lock:
+            await self.ws.send_text(json.dumps(obj, ensure_ascii=False))
+
+    async def send_bytes(self, data: bytes) -> None:
+        async with self.send_lock:
+            await self.ws.send_bytes(data)
+
+    # ---------- ciclo de vida ----------
+    async def run(self) -> None:
+        greeting = await self.conv.start()
+        cliente = CLIENTES.get(self.conv.state.cliente_id, {"id": self.conv.state.cliente_id, "nome": ""})
+        await self.send_json(
+            {
+                "type": "session",
+                "session_id": self.conv.state.session_id,
+                "cliente": cliente,
+                "sample_rate": self.svc.tts_rate,
+            }
+        )
+        self.turn_task = asyncio.create_task(self._speak_all(greeting))
+        end_reason = "desconexao"
+        try:
+            while True:
+                msg = await self.ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    break
+                if msg.get("text") is not None:
+                    if await self._on_json(json.loads(msg["text"])):
+                        end_reason = "cliente_encerrou"
+                        break
+                elif msg.get("bytes") is not None:
+                    await self._on_audio(msg["bytes"])
+                if self.conv.state.ended:
+                    end_reason = "cliente_encerrou"
+                    await self._wait_turn()
+                    break
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await self._cancel_turn()
+            await self.conv.drain()  # operação em andamento termina antes do encerramento ser registrado
+            result = await self.conv.end(end_reason)
+            with contextlib.suppress(Exception):
+                await self.send_json({"type": "session_ended", "resolution": result["resolution"]})
+            await self.conv.bank.aclose()
+
+    # ---------- mensagens do cliente ----------
+    def _client_event(self, type_: str, payload: dict, ts: float | None, seg: Segment | None = None) -> None:
+        kw: dict = {"source": "client", "client_ts_ms": ts}
+        if seg:
+            kw |= {"turn_id": seg.turn_id, "response_id": seg.response_id}
+        self.conv.emit(f"client_{type_}", payload, **kw)
+
+    async def _on_json(self, m: dict) -> bool:
+        t = m.get("type")
+        if t == "user_audio":
+            self.pending_header = m
+        elif t == "text_input" and m.get("text", "").strip():
+            await self._new_utterance(m["text"].strip(), {"input": "texto"})
+        elif t == "vad":
+            self._client_event("vad", m, m.get("client_ts_ms"))
+        elif t == "playback":
+            seg = self.seg_by_id.get(m.get("segment_id", ""))
+            self._client_event("playback", m, m.get("client_ts_ms"), seg)
+            if seg and m.get("event") == "start":
+                self.played_in_turn = True
+            if seg and m.get("event") == "end":
+                self.conv.segment_delivered(seg.segment_id)
+        elif t == "barge_in":
+            seg = self.seg_by_id.get(m.get("segment_id", ""))
+            self._client_event("barge_in", m, m.get("stop_ts_ms"), seg)
+            await self._cancel_turn()
+            if seg:
+                self.conv.segment_interrupted(seg.segment_id)
+                await self.send_json({"type": "cancel_response", "response_id": seg.response_id})
+        elif t == "end_session":
+            return True
+        return False
+
+    async def _on_audio(self, pcm: bytes) -> None:
+        header, self.pending_header = self.pending_header or {}, None
+        utt_id = str(header.get("utterance_id") or f"utt{int(time.time() * 1000)}")
+        safe_id = re.sub(r"[^A-Za-z0-9_-]", "", utt_id)[:40]
+        _write_wav(self.audio_dir / f"cliente_{safe_id}.wav", pcm, STT_SAMPLE_RATE)
+        await self.send_json({"type": "status", "value": "thinking"})
+        tr = await asyncio.to_thread(self.svc.stt.transcribe, pcm, STT_SAMPLE_RATE)
+        low = (not tr.text.strip()) or tr.no_speech_prob > 0.6 or tr.avg_logprob < -1.0
+        meta = {
+            "utterance_id": utt_id,
+            "speech_start_ms": header.get("speech_start_ms"),
+            "speech_end_ms": header.get("speech_end_ms"),
+            "stt_ms": tr.latency_ms,
+            "audio_ms": tr.audio_ms,
+            "avg_logprob": round(tr.avg_logprob, 3),
+            "no_speech_prob": round(tr.no_speech_prob, 3),
+            "low_confidence": low,
+            "audio_file": f"{self.conv.state.session_id}/cliente_{safe_id}.wav",
+        }
+        self.conv.emit("stt", meta | {"text": tr.text, "device": tr.device}, source="server")
+        await self.send_json(
+            {
+                "type": "transcript",
+                "utterance_id": utt_id,
+                "text": tr.text,
+                "stt_ms": tr.latency_ms,
+                "low_confidence": low,
+            }
+        )
+        await self._new_utterance(tr.text.strip(), meta)
+
+    # ---------- pausas e união de falas ----------
+    async def _new_utterance(self, text: str, meta: dict) -> None:
+        agent_busy = self.turn_task is not None and not self.turn_task.done()
+        prev = list(self.pending_text)
+        if self.hold_task and not self.hold_task.done():  # continuação durante a espera
+            self.hold_task.cancel()
+        elif agent_busy and not self.played_in_turn and prev:
+            await self._cancel_turn()  # ainda pensando na fala anterior (nada tocado): une as duas
+            self.conv.emit("utterance_merged", {"partes": len(prev) + 1})
+        else:
+            if agent_busy:
+                await self._cancel_turn()
+            prev = []
+        self.pending_text = prev + ([text] if text else [])
+        self.last_meta = meta
+        full = " ".join(self.pending_text)
+        if full and _DANGLING.search(normalize(full).rstrip(" .,!?")) and not meta.get("low_confidence"):
+            self.conv.emit("pause_hold", {"texto_parcial": full, "espera_s": HOLD_INCOMPLETE_S})
+            self.hold_task = asyncio.create_task(self._release_after_hold())
+            return
+        self._start_turn()
+
+    async def _release_after_hold(self) -> None:
+        await asyncio.sleep(HOLD_INCOMPLETE_S)
+        self._start_turn()
+
+    def _start_turn(self) -> None:
+        text = " ".join(self.pending_text)
+        self.played_in_turn = False
+        self.turn_task = asyncio.create_task(self._run_turn(text, dict(self.last_meta)))
+
+    async def _run_turn(self, text: str, meta: dict) -> None:
+        try:
+            async with contextlib.aclosing(self.conv.handle_turn(text, meta)) as segments:
+                async for seg in segments:
+                    await self._speak(seg)
+        finally:
+            with contextlib.suppress(Exception):
+                await self.send_json({"type": "status", "value": "listening"})
+
+    async def _speak_all(self, segs: list[Segment]) -> None:
+        for s in segs:
+            await self._speak(s)
+        await self.send_json({"type": "status", "value": "listening"})
+
+    async def _speak(self, seg: Segment) -> None:
+        self.seq += 1
+        seq = self.seq
+        self.seg_by_id[seg.segment_id] = seg
+        await self.send_json({"type": "status", "value": "speaking"})
+        await self.send_json(
+            {
+                "type": "segment_start",
+                "seq": seq,
+                "segment_id": seg.segment_id,
+                "response_id": seg.response_id,
+                "turn_id": seg.turn_id,
+                "text": seg.text,
+                "kind": seg.kind,
+            }
+        )
+        t0 = time.perf_counter()
+        first_ms, pcm, error = None, bytearray(), None
+        header = struct.pack("<I", seq)
+        try:
+            async for chunk in self.svc.tts.stream(seg.text):
+                if first_ms is None:
+                    first_ms = round((time.perf_counter() - t0) * 1000, 1)
+                pcm += chunk
+                await self.send_bytes(header + chunk)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # TTS falhou (primário e fallback): texto aparece na tela, nunca silêncio mudo
+            error = type(e).__name__
+        finally:
+            await self.send_json({"type": "segment_end", "seq": seq, "segment_id": seg.segment_id})
+            fname = f"agente_{seg.segment_id}.wav"
+            if pcm:
+                _write_wav(self.audio_dir / fname, bytes(pcm), self.svc.tts_rate)
+            provider = getattr(self.svc.tts, "last_provider_used", "") or getattr(self.svc.tts, "name", "?")
+            self.conv.emit(
+                "tts",
+                {
+                    "segment_id": seg.segment_id,
+                    "provider": provider,
+                    "fallback_reason": getattr(self.svc.tts, "last_error", None),
+                    "first_chunk_ms": first_ms,
+                    "total_ms": round((time.perf_counter() - t0) * 1000, 1),
+                    "audio_ms": round(len(pcm) / 2 / self.svc.tts_rate * 1000, 1),
+                    "chars": len(seg.text),
+                    "error": error,
+                    "audio_file": f"{self.conv.state.session_id}/{fname}" if pcm else None,
+                },
+                turn_id=seg.turn_id,
+                response_id=seg.response_id,
+            )
+
+    # ---------- cancelamento ----------
+    async def _cancel_turn(self) -> None:
+        for task in (self.hold_task, self.turn_task):
+            if task and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+
+    async def _wait_turn(self) -> None:
+        if self.turn_task and not self.turn_task.done():
+            with contextlib.suppress(Exception):
+                await self.turn_task
+
+
+def _write_wav(path: Path, pcm: bytes, rate: int) -> None:
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+
+
+@app.websocket("/ws")
+async def ws_endpoint(
+    ws: WebSocket, cliente: str = "C-100231", origin: str = "live", scenario: str = "", run: str = ""
+) -> None:
+    """`scenario` e `run` só vêm do driver de evals: ligam a sessão à rodada de avaliação (painel e relatório).
+    Nada do cenário (esperado, regras) chega ao agente: só estes identificadores, gravados nos eventos."""
+    await ws.accept()
+    svc = services
+    backend = svc.backend() if svc else None
+    if svc is None or backend is None or cliente not in CLIENTES:
+        await ws.send_text(json.dumps({"type": "error", "message": "Servidor sem chave do LLM ou cliente inválido."}))
+        await ws.close()
+        return
+    origin = origin if origin in ("live", "replay", "simulation", "eval") else "live"
+    scenario_id = scenario if re.fullmatch(r"[A-Z]\d{2}", scenario) else None
+    run_id = run if re.fullmatch(r"run_[\w-]{1,80}", run) else None
+    await VoiceSession(ws, svc, cliente, origin, backend, scenario_id=scenario_id, run_id=run_id).run()
+
+
+app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")

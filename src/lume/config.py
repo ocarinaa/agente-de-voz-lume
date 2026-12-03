@@ -7,25 +7,52 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
 
 RunOrigin = Literal["live", "replay", "simulation", "eval"]
+LLMProvider = Literal["cerebras", "anthropic", "openai"]
+
+# Modelo padrão de cada provedor (usado quando LLM_ROUTER_MODEL / LLM_SPECIALIST_MODEL ficam vazios).
+DEFAULT_MODELS: dict[str, str] = {
+    "cerebras": "qwen-3.8-27b",
+    "anthropic": "claude-opus-5-5",
+    "openai": "gpt-6.2-sol",
+}
+# Endereço da API no padrão OpenAI (Chat Completions). A Anthropic usa o SDK próprio.
+DEFAULT_BASE_URLS: dict[str, str] = {
+    "cerebras": "https://api.cerebras.ai/v1",
+    "openai": "https://api.openai.com/v1",
+}
+KEY_ENV: dict[str, str] = {
+    "cerebras": "CEREBRAS_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+}
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=ROOT / ".env", env_file_encoding="utf-8", extra="ignore")
+    # env_ignore_empty: "LLM_ROUTER_MODEL=" vazio no .env mantém o padrão em vez de virar "".
+    model_config = SettingsConfigDict(
+        env_file=ROOT / ".env", env_file_encoding="utf-8", extra="ignore", env_ignore_empty=True
+    )
 
     # chaves
+    cerebras_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
     elevenlabs_api_key: SecretStr | None = None
 
     # LLM
-    llm_router_model: str = "claude-opus-5-5"
-    llm_specialist_model: str = "claude-opus-5-5"
-    llm_effort: Literal["low", "medium", "high"] = "low"
+    llm_provider: LLMProvider = "cerebras"
+    llm_base_url: str = ""  # vazio = endereço padrão do provedor
+    llm_router_model: str = ""  # vazio = DEFAULT_MODELS[llm_provider]
+    llm_specialist_model: str = ""
+    llm_effort: Literal["low", "medium", "high"] = "low"  # raciocínio do especialista
+    # raciocínio do roteador; "none" só existe no Qwen (Cerebras), o gpt-oss aceita a partir de "low"
+    llm_router_effort: Literal["none", "low", "medium", "high"] = "low"
     llm_timeout_s: float = 12.0
 
     # TTS
@@ -58,6 +85,28 @@ class Settings(BaseSettings):
     run_origin: RunOrigin = "live"
 
     dashboard_password: str = ""
+
+    @field_validator("cerebras_api_key", "anthropic_api_key", "openai_api_key", "elevenlabs_api_key", mode="before")
+    @classmethod
+    def _empty_is_none(cls, v: object) -> object:
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @model_validator(mode="after")
+    def _provider_defaults(self) -> Settings:
+        default = DEFAULT_MODELS[self.llm_provider]
+        self.llm_router_model = self.llm_router_model or default
+        self.llm_specialist_model = self.llm_specialist_model or default
+        self.llm_base_url = self.llm_base_url or DEFAULT_BASE_URLS.get(self.llm_provider, "")
+        return self
+
+    @property
+    def llm_api_key(self) -> SecretStr | None:
+        """Chave do provedor de LLM escolhido."""
+        return {
+            "cerebras": self.cerebras_api_key,
+            "anthropic": self.anthropic_api_key,
+            "openai": self.openai_api_key,
+        }[self.llm_provider]
 
     @property
     def events_db(self) -> Path:

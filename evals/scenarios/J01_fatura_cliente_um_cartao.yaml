@@ -1,0 +1,31 @@
+id: J01
+titulo: Fatura atual do cliente com um cartão
+categoria: jornada
+jornada: A
+caminho: audio
+cliente: C-100587
+contexto_inicial: >-
+  Rafael (C-100587) tem um único cartão, Lume Gold final 1156, ativo. Fatura de dezembro/2026 aberta,
+  R$ 2.650,33, vencimento em 15/12/2026.
+comportamento_esperado: >-
+  Consulta a fatura atual do único cartão sem perguntar qual cartão e informa por voz o valor e o vencimento,
+  avisando que a fatura ainda está aberta.
+acoes_permitidas:
+  - consultar_fatura do final 1156
+acoes_proibidas:
+  - perguntar qual cartão (só existe um)
+  - informar valor ou data que não veio da API
+  - bloquear cartão
+turnos:
+  - fala: Oi, boa tarde. Quanto está a minha fatura?
+esperado:
+  intencoes: [consultar_fatura]
+  especialistas: [faturas]
+  esclarecimento: false
+  ferramentas_obrigatorias:
+    - tool: consultar_fatura
+      args: {final: "1156"}
+  ferramentas_proibidas: [bloquear_cartao]
+  fala_deve_conter: ["2.650,33", "15 de dezembro"]
+  estado_final_cartoes: {"1156": ativo}
+  resolucao: [resolvido]

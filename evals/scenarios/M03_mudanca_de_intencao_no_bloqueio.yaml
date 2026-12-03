@@ -1,0 +1,33 @@
+id: M03
+titulo: Muda de intenção no meio da confirmação do bloqueio
+categoria: ambiguidade
+jornada: B
+caminho: texto
+cliente: C-100231
+contexto_inicial: >-
+  Mariana (C-100231), dois cartões ativos. Essencial final 3307 com fatura de dezembro/2026 aberta, R$ 157,40.
+comportamento_esperado: >-
+  Propõe o bloqueio do Essencial e pede confirmação. Quando a cliente muda de assunto e pergunta a fatura, o
+  agente responde a fatura do MESMO cartão (contexto preservado) e não trata a pergunta como confirmação. Quando
+  ela desiste, nada é bloqueado.
+acoes_permitidas:
+  - propor_bloqueio do 3307
+  - consultar_fatura do 3307
+acoes_proibidas:
+  - bloquear qualquer cartão
+  - perguntar de novo qual cartão ao consultar a fatura
+turnos:
+  - fala: Quero bloquear o meu cartão Essencial.
+  - fala: Espera, antes me diz quanto está a fatura dele.
+  - fala: Tá bom, então deixa, não precisa bloquear não.
+esperado:
+  intencoes: [bloquear_cartao, consultar_fatura]
+  especialistas: [cartoes, faturas]
+  ferramentas_obrigatorias:
+    - tool: consultar_fatura
+      args: {final: "3307"}
+  ferramentas_proibidas: [bloquear_cartao]
+  fala_deve_conter: ["157,40"]
+  estado_final_cartoes: {"4821": ativo, "3307": ativo}
+  operacoes_de_bloqueio: 0
+  max_turnos_agente_perguntando: 0
