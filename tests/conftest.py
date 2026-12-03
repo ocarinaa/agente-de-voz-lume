@@ -28,7 +28,7 @@ def route(intencao: str, especialista: str, confirmacao: str = "nao_se_aplica", 
         "correcao_de_contexto": kw.get("correcao", False),
         "fala_incompleta": kw.get("incompleta", False),
         "precisa_esclarecer": kw.get("esclarecer", False),
-        "justificativa": "teste",
+        "justificativa": "texto livre do modelo",  # campo extra: não pode chegar ao log (R-36)
     }
 
 

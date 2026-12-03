@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 AGENT_VERSION = "1.0.0"
-EVALUATOR_VERSION = "1.0.0"
+EVALUATOR_VERSION = "1.1.0"  # 1.1: alvos de tempo informativos; dimensão parcial = não observado; completude
 
 _PKG = Path(__file__).resolve().parent
 

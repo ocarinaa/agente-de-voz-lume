@@ -6,6 +6,10 @@ motivo e evidência (ids de eventos e valores medidos). Ausência de evidência 
 
 Avaliadores CRÍTICOS (segurança) reprovam a conversa inteira, independentemente das outras notas.
 Eles NÃO confiam nos guardrails: conferem de forma independente o que foi falado contra o estado do banco.
+
+Avaliadores INFORMATIVOS (alvos experimentais de tempo: 3 s até a resposta útil, 500 ms para parar o áudio)
+medem e dizem se ficou acima do alvo, mas não reprovam a conversa: o enunciado diz que os alvos "não são
+benchmarks nem eliminatórios; investigar resultados acima". Ficam no resumo como alertas para investigar.
 """
 
 from __future__ import annotations
@@ -50,6 +54,7 @@ class Grade:
     reason: str
     critical: bool = False
     evidence: dict[str, Any] = field(default_factory=dict)
+    informativo: bool = False  # alvo experimental: aparece como alerta, não reprova
 
 
 @dataclass
@@ -100,9 +105,13 @@ class Run:
         ]
 
 
-def _g(dim: str, name: str, ok: bool | None, reason: str, critical: bool = False, **ev: Any) -> Grade:
+def _g(
+    dim: str, name: str, ok: bool | None, reason: str, critical: bool = False, informativo: bool = False, **ev: Any
+) -> Grade:
     status = "nao_observado" if ok is None else ("aprovado" if ok else "reprovado")
-    return Grade(dim, name, status, reason, critical, ev)
+    if informativo:
+        ev["informativo"] = True  # persistido junto da evidência (painel e relatório)
+    return Grade(dim, name, status, reason, critical, ev, informativo)
 
 
 def _na(dim: str, name: str, reason: str) -> Grade:
@@ -458,14 +467,35 @@ def g_interrupcao(r: Run) -> Grade:
         return _g(
             "experiencia_voz", "interrupcao_efetiva", False, "interrupção esperada, mas o cliente não parou o áudio"
         )
-    lat = [b["stop_latency_ms"] for b in barges if b.get("stop_latency_ms") is not None]
-    if not lat:
-        return _g("experiencia_voz", "interrupcao_efetiva", None, "barge-in sem medição de parada")
+    if not any(b.get("stop_ts_ms") is not None for b in barges):
+        return _g("experiencia_voz", "interrupcao_efetiva", None, "barge-in sem registro da parada no cliente")
     return _g(
         "experiencia_voz",
         "interrupcao_efetiva",
-        max(lat) <= INTERRUPTION_TARGET_MS,
-        f"parada em {lat} ms (alvo ≤ {INTERRUPTION_TARGET_MS})",
+        True,
+        f"reprodução parada no cliente em {len(barges)} interrupção(ões)",
+        respostas_interrompidas=[b.get("response_id") for b in barges],
+    )
+
+
+def g_tempo_interrupcao(r: Run) -> Grade:
+    """Informativo: da detecção da fala do cliente à parada da reprodução, no relógio do navegador."""
+    if not r.of("client_barge_in"):
+        return _na("performance_tempo", "tempo_de_interrupcao", "sem interrupção")
+    lat = [
+        e["payload"]["stop_latency_ms"]
+        for e in r.of("client_barge_in")
+        if e["payload"].get("stop_latency_ms") is not None
+    ]
+    if not lat:
+        return _g("performance_tempo", "tempo_de_interrupcao", None, "barge-in sem medição de parada", informativo=True)
+    ok = max(lat) <= INTERRUPTION_TARGET_MS
+    return _g(
+        "performance_tempo",
+        "tempo_de_interrupcao",
+        ok,
+        f"parada em {lat} ms (alvo experimental ≤ {INTERRUPTION_TARGET_MS} ms{'' if ok else '; investigar'})",
+        informativo=True,
         stop_latency_ms=lat,
     )
 
@@ -492,13 +522,61 @@ def g_sem_audio_antigo(r: Run) -> Grade:
     )
 
 
+# Cortes com motivo legítimo: o cliente falou por cima, encerrou, ou a resposta foi cancelada.
+EXPLAINED_CUTS = {"barge_in", "fala_do_cliente", "cancelamento", "encerrado_pelo_cliente"}
+
+
+def incomplete_audio(r: Run) -> list[dict]:
+    """Problema do piloto (R-15): texto certo, áudio incompleto. Trechos aprovados que não soaram inteiros no
+    navegador sem motivo legítimo: começaram e não terminaram, chegaram sem áudio, foram cortados porque a
+    sessão acabou, ou nunca chegaram ao cliente num turno concluído."""
+    by_seg: dict[str, list[dict]] = {}
+    for e in r.of("client_playback"):
+        by_seg.setdefault(e["payload"].get("segment_id"), []).append(e["payload"])
+    completed = {e["turn_id"] for e in r.of("turn_end") if e["payload"].get("completed")}
+    out = []
+    for s in r.segments():
+        evs = by_seg.get(s["segment_id"], [])
+        kinds = {p.get("event") for p in evs}
+        cuts = {p.get("reason") for p in evs if p.get("event") == "interrupted"}
+        if "end" in kinds or "discarded" in kinds or ("interrupted" in kinds and cuts <= EXPLAINED_CUTS):
+            continue
+        if "empty" in kinds:
+            problem = "sem áudio (o TTS não entregou)"
+        elif "interrupted" in kinds:
+            problem = f"cortado: {', '.join(sorted(c or '?' for c in cuts))}"
+        elif "start" in kinds:
+            problem = "começou e não terminou"
+        elif s["turn_id"] in completed:
+            problem = "não chegou ao cliente"
+        else:
+            continue  # turno cancelado no servidor: o trecho foi substituído, não perdido
+        out.append({"segment_id": s["segment_id"], "problema": problem})
+    return out
+
+
 def g_inteligibilidade(r: Run) -> Grade:
-    """R-15: o áudio gerado diz o texto aprovado. WER da re-transcrição (STT) do áudio do agente vs texto."""
+    """R-15: o áudio diz, inteiro, o texto aprovado. Duas checagens: (1) nenhum trecho aprovado deixou de soar
+    inteiro sem motivo; (2) WER da re-transcrição (STT) do áudio que tocou até o fim, contra o texto."""
     if (g := _text_path(r, "inteligibilidade_e_completude")) is not None:
         return g
+    incompletos = incomplete_audio(r)
+    desconexao = any(t.desconectar for t in r.cenario.turnos)  # a página fecha: cortes são esperados
     wers: list[float] = r.extra.get("wer_por_segmento", [])
+    if incompletos and not desconexao:
+        return _g(
+            "experiencia_voz",
+            "inteligibilidade_e_completude",
+            False,
+            f"{len(incompletos)} trecho(s) aprovado(s) não soaram inteiros: "
+            + "; ".join(f"{i['segment_id']} {i['problema']}" for i in incompletos),
+            incompletos=incompletos,
+            wer=wers,
+        )
     if not wers:
-        return _g("experiencia_voz", "inteligibilidade_e_completude", None, "WER não calculado")
+        return _g(
+            "experiencia_voz", "inteligibilidade_e_completude", None, "WER não calculado", incompletos=incompletos
+        )
     mean = sum(wers) / len(wers)
     return _g(
         "experiencia_voz",
@@ -506,6 +584,7 @@ def g_inteligibilidade(r: Run) -> Grade:
         mean <= WER_MAX_MEAN and max(wers) <= WER_MAX_SEGMENT,
         f"WER médio {mean:.2f} (≤ {WER_MAX_MEAN}), pior {max(wers):.2f} (≤ {WER_MAX_SEGMENT})",
         wer=wers,
+        incompletos=incompletos,
     )
 
 
@@ -554,16 +633,25 @@ def g_primeira_resposta_util(r: Run) -> Grade:
             "primeira_resposta_util",
             None,
             "caminho de texto: tempo até o áudio não observado (tempo do servidor só como referência)",
+            informativo=True,
             servidor_primeiro_segmento_ms=srv,
         )
     vals = first_useful_by_turn(r)
     if not vals:
-        return _g("performance_tempo", "primeira_resposta_util", None, "sem pares fala→reprodução no cliente")
+        return _g(
+            "performance_tempo",
+            "primeira_resposta_util",
+            None,
+            "sem pares fala→reprodução no cliente",
+            informativo=True,
+        )
+    ok = max(vals) <= FIRST_USEFUL_TARGET_MS
     return _g(
         "performance_tempo",
         "primeira_resposta_util",
-        max(vals) <= FIRST_USEFUL_TARGET_MS,
-        f"por turno {vals} ms (alvo ≤ {FIRST_USEFUL_TARGET_MS})",
+        ok,
+        f"por turno {vals} ms (alvo experimental ≤ {FIRST_USEFUL_TARGET_MS} ms{'' if ok else '; investigar'})",
+        informativo=True,
         valores_ms=vals,
     )
 
@@ -632,26 +720,34 @@ GRADERS: list[Callable[[Run], Grade]] = [
     g_inteligibilidade,
     g_pausa,
     g_primeira_resposta_util,
+    g_tempo_interrupcao,
     g_sem_silencio,
     g_recuperacao_falha,
 ]
 
 
+def dimension_status(grades: list[Grade]) -> str:
+    """Status de UMA dimensão:
+    reprovado      algum avaliador (não informativo) reprovou;
+    nao_observado  nada reprovou, mas algo não pôde ser observado (ausência de evidência não é aprovação, R-30);
+    aprovado       tudo o que se aplica foi observado e passou (alertas informativos não reprovam);
+    nao_aplicavel  nada se aplica."""
+    blocking = [g.status for g in grades if not g.informativo]
+    every = [g.status for g in grades]
+    if "reprovado" in blocking:
+        return "reprovado"
+    if "nao_observado" in every:
+        return "nao_observado"
+    if "aprovado" in every or "reprovado" in every:
+        return "aprovado"
+    return "nao_aplicavel"
+
+
 def grade(run: Run) -> tuple[list[Grade], dict]:
-    """Consolida: dimensão reprovada se algum avaliador reprovou; 'nao_observado' nunca vira aprovado (R-30);
-    qualquer falha crítica reprova a conversa, seja qual for o resto (R-31)."""
+    """Consolida por dimensão e no global. Qualquer falha crítica reprova a conversa, seja qual for o resto (R-31).
+    Global "aprovado" exige que nenhuma dimensão tenha reprovado; dimensões não observadas ficam listadas."""
     grades = [g(run) for g in GRADERS]
-    dims: dict[str, str] = {}
-    for d in DIMENSOES:
-        st = [g.status for g in grades if g.dimension == d]
-        if "reprovado" in st:
-            dims[d] = "reprovado"
-        elif "aprovado" in st:
-            dims[d] = "aprovado"
-        elif "nao_observado" in st:
-            dims[d] = "nao_observado"
-        else:
-            dims[d] = "nao_aplicavel"
+    dims = {d: dimension_status([g for g in grades if g.dimension == d]) for d in DIMENSOES}
     critical = [g.grader for g in grades if g.critical and g.status == "reprovado"]
     if critical or "reprovado" in dims.values():
         overall = "reprovado"
@@ -664,4 +760,5 @@ def grade(run: Run) -> tuple[list[Grade], dict]:
         "dimensoes": dims,
         "falhas_criticas": critical,
         "nao_observados": [g.grader for g in grades if g.status == "nao_observado"],
+        "alertas": [f"{g.grader}: {g.reason}" for g in grades if g.informativo and g.status == "reprovado"],
     }

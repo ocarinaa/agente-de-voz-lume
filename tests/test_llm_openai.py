@@ -32,7 +32,6 @@ ROUTE = {
     "correcao_de_contexto": False,
     "fala_incompleta": False,
     "precisa_esclarecer": False,
-    "justificativa": "pede valor da fatura",
 }
 
 

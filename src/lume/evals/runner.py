@@ -221,6 +221,7 @@ async def run_scenario(
             "dimensoes": dict.fromkeys(DIMENSOES, "nao_observado"),
             "falhas_criticas": [],
             "nao_observados": ["execucao"],
+            "alertas": [],
         }
     else:
         grades, summary = grade(Run(cen, events, bank_state, path=path, extra=extra))
@@ -400,12 +401,20 @@ def render_report(run_id: str, meta: dict, results: list[dict]) -> str:
         )
     lines += ["", "## Motivos de reprovação", ""]
     for r in results:
-        bad = [g for g in r["avaliacoes"] if g["status"] == "reprovado"]
+        bad = [g for g in r["avaliacoes"] if g["status"] == "reprovado" and not g.get("informativo")]
         for g in bad:
             tag = " **[CRÍTICA]**" if g["critical"] else ""
             lines.append(f"- `{r['cenario']['id']}` · {g['dimension']} / {g['grader']}{tag}: {g['reason']}")
         if r["erro"]:
             lines.append(f"- `{r['cenario']['id']}` · erro de execução: {r['erro']}")
+    lines += [
+        "",
+        "## Alertas: alvos experimentais de tempo acima (não reprovam; investigar)",
+        "",
+    ]
+    for r in results:
+        for a in r["resumo"].get("alertas", []):
+            lines.append(f"- `{r['cenario']['id']}` · {a}")
     lines += ["", "## Indicadores não observados", ""]
     for r in results:
         no = [g["grader"] for g in r["avaliacoes"] if g["status"] == "nao_observado"]

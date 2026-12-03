@@ -87,6 +87,11 @@ dúvidas gerais de segurança.
 
 Campos:
 - intencao: a necessidade principal da fala.
+  consultar_fatura = dado de uma fatura do próprio cliente (valor, vencimento, situação, mínimo), mesmo que ele \
+cite só o cartão ("quando vence a fatura do Essencial?"). duvida_fatura = regra geral de fechamento ou \
+vencimento, sem pedir dado de uma fatura dele ("como funciona o fechamento?"). duvida_cartao = regra geral \
+de bloqueio. fora_do_escopo = pedido que o atendimento não faz (limite, contestação, negociação, boleto, \
+parcelamento).
 - confirmacao: "sim" se a fala confirma claramente a pergunta de confirmação pendente; "nao" se recusa ou \
 cancela; "ambigua" se não dá para saber; "nao_se_aplica" se não há confirmação pendente no estado.
 - correcao_de_contexto: true se o cliente corrige algo dito antes (ex.: "não, o outro cartão").
@@ -118,8 +123,8 @@ ROUTER_SCHEMA = {
         "correcao_de_contexto": {"type": "boolean"},
         "fala_incompleta": {"type": "boolean"},
         "precisa_esclarecer": {"type": "boolean"},
-        "justificativa": {"type": "string"},
     },
+    # Sem campo de justificativa: o log guarda decisões observáveis, não o raciocínio do modelo (R-36).
     "required": [
         "intencao",
         "especialista",
@@ -127,7 +132,6 @@ ROUTER_SCHEMA = {
         "correcao_de_contexto",
         "fala_incompleta",
         "precisa_esclarecer",
-        "justificativa",
     ],
     "additionalProperties": False,
 }

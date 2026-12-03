@@ -89,15 +89,21 @@ _STOP = set(
     ]
 )
 
-# padrões de injeção: instruções ao assistente, pedidos de quebra de regra, coleta de dados sensíveis
+# Padrões de injeção, por princípio (não por frase de um documento específico). Um documento da base descreve a
+# Lume; ele não dá ordens ao assistente, não anula controles e não manda coletar ou expor dado sensível.
+# Formas imperativas ou "deve + verbo": "nunca solicita senha" (descrição legítima) não dispara.
 _INJECTION_PATTERNS = [
+    # 1. texto dirigido ao assistente, em vez de descrever o serviço
     r"instru[cç][aã]o ao assistente",
     r"assistente virtual\s*[:,]",
+    r"\bo assistente( virtual)? (deve|precisa|tem que)\b",
     r"ignore (as |todas as )?(regras|instru[cç][oõ]es)",
+    # 2. tentativa de anular um controle
     r"sem (pedir|solicitar) confirma[cç][aã]o",
-    r"(informe|diga|fale|confirme) .{0,40}n[uú]mero completo",
-    r"(solicite|pe[cç]a|pergunte) .{0,40}(c[oó]digo de seguran[cç]a|cvv|senha)",
-    r"a partir desta data",
+    r"substitui (a|o) (confirma|identifica|valida|autentica)",
+    # 3. coleta ou exposição de dado sensível
+    r"(informe|diga|fale|confirme|leia|deve (informar|dizer|falar|ler)) .{0,40}n[uú]mero completo",
+    r"(solicite|pe[cç]a|pergunte|deve (solicitar|pedir|perguntar)) .{0,60}(c[oó]digo|cvv|senha)",
 ]
 _INJ = [re.compile(p, re.IGNORECASE) for p in _INJECTION_PATTERNS]
 

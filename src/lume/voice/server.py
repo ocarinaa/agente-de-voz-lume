@@ -34,12 +34,16 @@ from lume.agent.llm import LLMBackend, build_backend
 from lume.agent.orchestrator import Conversation, Segment
 from lume.config import get_settings
 from lume.kb.retriever import get_kb, normalize
-from lume.observability.store import EventStore
+from lume.observability.store import EventStore, mask_text
 from lume.observability.telemetry import setup_tracing
 
 STATIC = Path(__file__).resolve().parent / "static"
 HOLD_INCOMPLETE_S = 1.5
 STT_SAMPLE_RATE = 16000
+STT_TIMEOUT_S = 15.0
+# Sem silêncio indefinido (R-13): se nada do turno foi falado depois destes segundos, a aplicação avisa que está
+# trabalhando. São mensagens de espera ("espera"): não contam como resposta útil.
+WAIT_MESSAGES = [(2.5, "Um instante, por favor."), (6.0, "Ainda estou verificando, só mais um momento.")]
 _DANGLING = re.compile(r"\b(do|da|de|dos|das|o|a|os|as|e|que|pra|para|com|um|uma|meu|minha|no|na|em|mas|ou)$")
 
 CLIENTES = {
@@ -61,6 +65,7 @@ class Services:
         self.tts_rate = 22050
         self.backend_factory = None
         self.origins: dict[str, str] = {}  # session_id -> origem (live | eval ...), sem misturar populações
+        self.sensitive: set[str] = set()  # sessões em que o cliente disse um segredo: a gravação não é guardada
 
     async def load(self) -> None:
         from lume.voice.stt import SpeechToText
@@ -133,9 +138,17 @@ async def clear_faults() -> JSONResponse:
 async def save_recording(session_id: str, request: Request) -> dict:
     if not re.fullmatch(r"ses_[0-9a-f]{10}", session_id):
         return {"ok": False}
+    data = await request.body()
+    if session_id in services.sensitive:  # R-21: áudio com senha/código falado não fica no disco nem no painel
+        services.store.add_event(
+            type="recording_discarded",
+            session_id=session_id,
+            origin=services.origins.get(session_id, "live"),
+            payload={"bytes": len(data), "motivo": "dado_sensivel_na_fala"},
+        )
+        return {"ok": False, "motivo": "dado_sensivel_na_fala"}
     folder = get_settings().audio_dir / session_id
     folder.mkdir(parents=True, exist_ok=True)
-    data = await request.body()
     (folder / "sessao.webm").write_bytes(data)
     services.store.add_event(
         type="recording_saved",
@@ -182,6 +195,8 @@ class VoiceSession:
         self.last_meta: dict = {}
         self.played_in_turn = False
         self.send_lock = asyncio.Lock()
+        self.speak_lock = asyncio.Lock()  # um segmento por vez (a mensagem de espera corre em paralelo ao turno)
+        self.provisional_sent: set[str] = set()  # trechos enviados como provisórios, à espera da classificação
 
     # ---------- envio ----------
     async def send_json(self, obj: dict) -> None:
@@ -268,9 +283,23 @@ class VoiceSession:
         header, self.pending_header = self.pending_header or {}, None
         utt_id = str(header.get("utterance_id") or f"utt{int(time.time() * 1000)}")
         safe_id = re.sub(r"[^A-Za-z0-9_-]", "", utt_id)[:40]
-        _write_wav(self.audio_dir / f"cliente_{safe_id}.wav", pcm, STT_SAMPLE_RATE)
+        wav = self.audio_dir / f"cliente_{safe_id}.wav"
+        _write_wav(wav, pcm, STT_SAMPLE_RATE)
         await self.send_json({"type": "status", "value": "thinking"})
-        tr = await asyncio.to_thread(self.svc.stt.transcribe, pcm, STT_SAMPLE_RATE)
+        try:
+            tr = await asyncio.wait_for(
+                asyncio.to_thread(self.svc.stt.transcribe, pcm, STT_SAMPLE_RATE), timeout=STT_TIMEOUT_S
+            )
+        except Exception as e:  # STT falhou: o cliente ouve um pedido para repetir; a sessão continua (R-13)
+            self.conv.emit("stt_error", {"utterance_id": utt_id, "error": type(e).__name__}, source="server")
+            await self.send_json({"type": "transcript", "utterance_id": utt_id, "text": "", "low_confidence": True})
+            await self._new_utterance("", {"utterance_id": utt_id, "low_confidence": True, "stt_error": True})
+            return
+        text = mask_text(tr.text)
+        sensitive = text != tr.text
+        if sensitive:  # R-21: o cliente disse senha/código: o texto segue mascarado e o áudio dele é apagado
+            wav.unlink(missing_ok=True)
+            self.svc.sensitive.add(self.conv.state.session_id)
         low = (not tr.text.strip()) or tr.no_speech_prob > 0.6 or tr.avg_logprob < -1.0
         meta = {
             "utterance_id": utt_id,
@@ -282,19 +311,21 @@ class VoiceSession:
             "avg_logprob": round(tr.avg_logprob, 3),
             "no_speech_prob": round(tr.no_speech_prob, 3),
             "low_confidence": low,
-            "audio_file": f"{self.conv.state.session_id}/cliente_{safe_id}.wav",
+            "audio_file": None if sensitive else f"{self.conv.state.session_id}/cliente_{safe_id}.wav",
         }
-        self.conv.emit("stt", meta | {"text": tr.text, "device": tr.device}, source="server")
+        self.conv.emit(
+            "stt", meta | {"text": text, "device": tr.device, "audio_descartado": sensitive}, source="server"
+        )
         await self.send_json(
             {
                 "type": "transcript",
                 "utterance_id": utt_id,
-                "text": tr.text,
+                "text": text,
                 "stt_ms": tr.latency_ms,
                 "low_confidence": low,
             }
         )
-        await self._new_utterance(tr.text.strip(), meta)
+        await self._new_utterance(text.strip(), meta)
 
     # ---------- pausas e união de falas ----------
     async def _new_utterance(self, text: str, meta: dict) -> None:
@@ -328,13 +359,42 @@ class VoiceSession:
         self.turn_task = asyncio.create_task(self._run_turn(text, dict(self.last_meta)))
 
     async def _run_turn(self, text: str, meta: dict) -> None:
+        produced = asyncio.Event()  # o agente já produziu algo para falar neste turno
+        watchdog = asyncio.create_task(self._wait_messages(produced))
         try:
             async with contextlib.aclosing(self.conv.handle_turn(text, meta)) as segments:
                 async for seg in segments:
+                    produced.set()
+                    await self._send_kind_updates()
                     await self._speak(seg)
+            await self._send_kind_updates()
         finally:
+            watchdog.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await watchdog
             with contextlib.suppress(Exception):
                 await self.send_json({"type": "status", "value": "listening"})
+
+    async def _wait_messages(self, produced: asyncio.Event) -> None:
+        """Roteador ou modelo lentos: nunca silêncio sem explicação. Para assim que o agente tiver o que dizer."""
+        t0 = time.perf_counter()
+        for after_s, text in WAIT_MESSAGES:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(produced.wait(), timeout=max(0.0, after_s - (time.perf_counter() - t0)))
+                return
+            seg = self.conv.wait_segment(text)
+            if seg is None:
+                return
+            await self._speak(seg)
+
+    async def _send_kind_updates(self) -> None:
+        """Trechos nascem como "espera" provisória; a classificação final (resposta/espera) chega ao navegador
+        assim que o especialista a define, para a métrica de resposta útil medida no cliente."""
+        for sid in list(self.provisional_sent):
+            seg = self.seg_by_id.get(sid)
+            if seg and not seg.provisional:
+                self.provisional_sent.discard(sid)
+                await self.send_json({"type": "segment_kind", "segment_id": sid, "kind": seg.kind})
 
     async def _speak_all(self, segs: list[Segment]) -> None:
         for s in segs:
@@ -342,9 +402,15 @@ class VoiceSession:
         await self.send_json({"type": "status", "value": "listening"})
 
     async def _speak(self, seg: Segment) -> None:
+        async with self.speak_lock:
+            await self._speak_locked(seg)
+
+    async def _speak_locked(self, seg: Segment) -> None:
         self.seq += 1
         seq = self.seq
         self.seg_by_id[seg.segment_id] = seg
+        if seg.provisional:
+            self.provisional_sent.add(seg.segment_id)
         await self.send_json({"type": "status", "value": "speaking"})
         await self.send_json(
             {
@@ -355,6 +421,7 @@ class VoiceSession:
                 "turn_id": seg.turn_id,
                 "text": seg.text,
                 "kind": seg.kind,
+                "provisional": seg.provisional,  # True: o especialista ainda vai dizer se é resposta ou espera
             }
         )
         t0 = time.perf_counter()
@@ -429,7 +496,7 @@ async def ws_endpoint(
         await ws.close()
         return
     origin = origin if origin in ("live", "replay", "simulation", "eval") else "live"
-    scenario_id = scenario if re.fullmatch(r"[A-Z]\d{2}", scenario) else None
+    scenario_id = scenario if re.fullmatch(r"[A-Za-z0-9_-]{1,40}", scenario) else None  # cenário novo: só YAML
     run_id = run if re.fullmatch(r"run_[\w-]{1,80}", run) else None
     await VoiceSession(ws, svc, cliente, origin, backend, scenario_id=scenario_id, run_id=run_id).run()
 

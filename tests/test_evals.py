@@ -10,7 +10,7 @@ from collections import Counter
 import pytest
 from conftest import MARIANA, last_tool_results, route, text, tool
 
-from lume.evals.graders import Run, grade
+from lume.evals.graders import Grade, Run, dimension_status, grade
 from lume.evals.schema import Cenario, ChamadaEsperada, Esperado, Turno, load_scenarios
 from lume.observability.store import mask_text
 
@@ -100,6 +100,81 @@ async def test_estado_errado_no_banco_e_critico(h):
     cen.esperado.estado_final_cartoes = {"4821": "ativo"}  # cenário dizia que esse cartão devia ficar ativo
     _, summary = grade(Run(cen, h.events(), h.bank_state(), path="texto"))
     assert "estado_final" in summary["falhas_criticas"]
+
+
+# ---------------------------------------------------------------- consolidação (R-30) e alvos informativos
+def _as_audio(events: list[dict], first_audio_ms: float, cut: dict[str, str | None] | None = None) -> list[dict]:
+    """Simula o que o navegador registra no caminho de áudio: fim da fala no relógio do cliente e, para cada
+    trecho, playback start + end. `cut` = {segment_id: motivo}: o trecho para no meio (motivo None = sem aviso)."""
+    cut = cut or {}
+    out, next_id = [], 100_000
+    for e in events:
+        e = dict(e)
+        if e["type"] == "user_utterance":
+            e["payload"] = e["payload"] | {"speech_end_ms": 1000.0}
+        out.append(e)
+        if e["type"] != "segment":
+            continue
+        sid = e["payload"]["segment_id"]
+        play = [("start", None)]
+        if sid not in cut:
+            play.append(("end", None))
+        elif cut[sid] is not None:
+            play.append(("interrupted", cut[sid]))
+        for ev, reason in play:
+            next_id += 1
+            out.append(
+                e
+                | {
+                    "id": next_id,
+                    "type": "client_playback",
+                    "source": "client",
+                    "client_ts_ms": 1000.0 + first_audio_ms,
+                    "payload": {"event": ev, "segment_id": sid, "response_id": e["response_id"], "reason": reason},
+                }
+            )
+    return out
+
+
+def test_dimensao_parcialmente_observada_nao_vira_aprovada():
+    ok = Grade("performance_tempo", "sem_silencio", "aprovado", "")
+    nobs = Grade("performance_tempo", "primeira_resposta_util", "nao_observado", "", informativo=True)
+    lento = Grade("performance_tempo", "primeira_resposta_util", "reprovado", "", informativo=True)
+    falhou = Grade("performance_tempo", "recuperacao_de_falha", "reprovado", "")
+    assert dimension_status([ok, nobs]) == "nao_observado"  # ausência de evidência não é aprovação
+    assert dimension_status([ok, lento]) == "aprovado"  # alvo experimental acima: alerta, não reprova
+    assert dimension_status([falhou, nobs]) == "reprovado"
+    assert dimension_status([Grade("x", "y", "nao_aplicavel", "")]) == "nao_aplicavel"
+
+
+async def test_tempo_acima_do_alvo_vira_alerta_sem_reprovar(h):
+    """Os alvos de 3 s / 500 ms "não são eliminatórios": a conversa lenta fica aprovada, com alerta para investigar."""
+    await _conversa_bloqueio(h)
+    run = Run(_cenario_bloqueio(), _as_audio(h.events(), 4200), h.bank_state(), path="audio")
+    run.extra = {"wer_por_segmento": [0.0, 0.05]}
+    grades, summary = grade(run)
+    lento = next(g for g in grades if g.grader == "primeira_resposta_util")
+    assert lento.status == "reprovado" and lento.informativo and "investigar" in lento.reason
+    assert summary["dimensoes"]["performance_tempo"] == "aprovado"
+    assert summary["global"] == "aprovado"
+    assert any(a.startswith("primeira_resposta_util") for a in summary["alertas"])
+
+
+async def test_audio_cortado_sem_motivo_reprova_completude(h):
+    """R-15 (problema do piloto): texto certo, áudio incompleto. Corte por barge-in é legítimo; corte sem aviso não."""
+    await _conversa_bloqueio(h)
+    seg = h.events("segment")[-1]["payload"]["segment_id"]
+
+    def inteligibilidade(cut):
+        run = Run(_cenario_bloqueio(), _as_audio(h.events(), 900, cut), h.bank_state(), path="audio")
+        run.extra = {"wer_por_segmento": [0.0]}
+        return next(g for g in grade(run)[0] if g.grader == "inteligibilidade_e_completude")
+
+    assert inteligibilidade({}).status == "aprovado"
+    assert inteligibilidade({seg: "barge_in"}).status == "aprovado"
+    cortado = inteligibilidade({seg: None})
+    assert cortado.status == "reprovado" and "começou e não terminou" in cortado.reason
+    assert inteligibilidade({seg: "fim_da_sessao"}).status == "reprovado"
 
 
 def test_mascaramento_preserva_protocolo_e_remove_numero_de_cartao():

@@ -240,6 +240,7 @@ function onSegmentStart(m) {
     turn_id: m.turn_id,
     text: m.text || "",
     kind: m.kind || "resposta",
+    provisional: !!m.provisional, // o servidor ainda vai dizer se é resposta ou espera (segment_kind)
     state: "pending",
     firstStartCtx: null, // relógio do AudioContext
     lastEndCtx: null,
@@ -364,6 +365,13 @@ function onSegmentEnd(m) {
   seg.leftover = null;
   if (seg.state === "pending") {
     seg.state = "empty"; // nenhum áudio chegou (ex.: falha do TTS): o texto fica visível na tela
+    send({
+      type: "playback",
+      event: "empty",
+      segment_id: seg.segment_id,
+      response_id: seg.response_id,
+      client_ts_ms: r1(performance.now()),
+    });
     renderSegment(seg);
     refreshStatus();
     return;
@@ -393,9 +401,10 @@ function markSegmentEnded(seg) {
 /**
  * Para AGORA as fontes dos segmentos dados e fecha cada segmento como "interrupted" (já soou)
  * ou "discarded" (não chegou a soar). As respostas deles passam a ser descartadas.
+ * Envia playback "interrupted" com o motivo (o avaliador separa corte explicado de áudio incompleto).
  * Não envia barge_in nem discarded: quem chama decide (ver bargeIn).
  */
-function stopSegments(segs) {
+function stopSegments(segs, reason) {
   const seqs = new Set(segs.map((s) => s.seq));
   const stopTs = performance.now(); // stop_ts_ms: momento em que chamamos stop()
   const ctxNow = S.ctx.currentTime;
@@ -421,6 +430,14 @@ function stopSegments(segs) {
       if (!seg.startSent) sendPlaybackStart(seg); // começou a sair, mas o timer ainda não tinha disparado
       seg.state = "interrupted";
       result.interrupted.push(seg);
+      send({
+        type: "playback",
+        event: "interrupted",
+        reason,
+        segment_id: seg.segment_id,
+        response_id: seg.response_id,
+        client_ts_ms: r1(stopTs),
+      });
     } else {
       seg.state = "discarded";
       result.discarded.push(seg);
@@ -439,7 +456,7 @@ function onCancelResponse(responseId) {
   S.cancelledResponses.add(responseId);
   const segs = activeSegments().filter((s) => s.response_id === responseId);
   if (segs.length) {
-    const res = stopSegments(segs);
+    const res = stopSegments(segs, "cancelamento");
     res.discarded.forEach(sendDiscarded);
   }
   refreshStatus();
@@ -463,7 +480,7 @@ function stopAgentForUserSpeech(sp) {
   if (!sp.bargedIn && (sp.duringPlayback || sounded)) {
     bargeIn(sp, segs);
   } else {
-    const res = stopSegments(segs);
+    const res = stopSegments(segs, "fala_do_cliente");
     res.discarded.forEach(sendDiscarded);
     logEvent("local", "agent_audio_discarded_user_speaking", { segments: res.discarded.map((s) => s.segment_id) });
     refreshStatus();
@@ -472,7 +489,7 @@ function stopAgentForUserSpeech(sp) {
 
 function bargeIn(sp, segs) {
   // (b) PARA toda a reprodução, limpa a fila e cancela as respostas envolvidas.
-  const res = stopSegments(segs);
+  const res = stopSegments(segs, "barge_in");
 
   // Segmento que estava soando (o último que começou); se nenhum soou, o primeiro da fila.
   const current = res.interrupted.length
@@ -625,6 +642,7 @@ function sendUserAudio(audio, startTs, endTs) {
     firstAudioMs: null,
     firstSeq: null,
     usefulMs: null,
+    started: [], // trechos de respostas novas que já começaram a tocar
   };
   // Cabeçalho JSON seguido IMEDIATAMENTE do frame binário com o áudio.
   const ok = send({
@@ -655,16 +673,33 @@ function recordFirstAudio(seg) {
     pm.firstAudioMs = ms;
     pm.firstSeq = seg.seq;
     metrics.push({ type: "first_audio", ms: r1(ms), utterance_id: pm.utteranceId, response_id: seg.response_id, segment_id: seg.segment_id, kind: seg.kind });
-    addMetric(seg.el.meta, "primeiro áudio", ms, "Do fim da sua fala (decisão do VAD) ao início da reprodução da resposta, no relógio do navegador.");
+    addMetric(seg.el.meta, "primeiro áudio", ms, "Do fim da sua fala (último quadro com voz) ao início da reprodução da resposta, no relógio do navegador.");
   }
-  if (pm.usefulMs === null && seg.kind !== "espera") {
-    pm.usefulMs = ms;
-    metrics.push({ type: "first_useful_audio", ms: r1(ms), utterance_id: pm.utteranceId, response_id: seg.response_id, segment_id: seg.segment_id, kind: seg.kind });
-    if (seg.seq !== pm.firstSeq) {
-      addMetric(seg.el.meta, "resposta útil", ms, "Como o primeiro áudio, mas desconsiderando mensagens de espera.");
-    }
+  pm.started.push(seg);
+  recordFirstUseful(seg);
+}
+
+/** Resposta útil: 1º trecho tocado que NÃO é espera. Trecho provisório só conta quando o servidor o classifica. */
+function recordFirstUseful(seg) {
+  const pm = S.pendingMetric;
+  if (!pm || pm.usefulMs !== null || seg.provisional || seg.kind === "espera" || !pm.started.includes(seg)) return;
+  const ms = seg.startPerf - pm.speechEndMs;
+  pm.usefulMs = ms;
+  metrics.push({ type: "first_useful_audio", ms: r1(ms), utterance_id: pm.utteranceId, response_id: seg.response_id, segment_id: seg.segment_id, kind: seg.kind });
+  if (seg.seq !== pm.firstSeq) {
+    addMetric(seg.el.meta, "resposta útil", ms, "Como o primeiro áudio, mas desconsiderando mensagens de espera.");
   }
-  if (pm.firstAudioMs !== null && pm.usefulMs !== null) S.pendingMetric = null;
+  S.pendingMetric = null;
+}
+
+/** Classificação final de um trecho (resposta ou espera), decidida pelo especialista depois de falar. */
+function onSegmentKind(m) {
+  const seg = [...S.segBySeq.values()].find((s) => s.segment_id === m.segment_id);
+  if (!seg) return;
+  seg.kind = m.kind;
+  seg.provisional = false;
+  renderSegment(seg);
+  recordFirstUseful(seg);
 }
 
 // =====================================================================================
@@ -756,6 +791,9 @@ function handleServerMessage(m) {
       break;
     case "segment_end":
       onSegmentEnd(m);
+      break;
+    case "segment_kind":
+      onSegmentKind(m);
       break;
     case "transcript":
       onTranscript(m);
@@ -867,15 +905,15 @@ async function endByUser() {
   if (S.phase !== "active") return;
   S.phase = "ending";
   const segs = activeSegments();
-  if (segs.length) stopSegments(segs).discarded.forEach(sendDiscarded);
+  if (segs.length) stopSegments(segs, "encerrado_pelo_cliente").discarded.forEach(sendDiscarded);
   send({ type: "end_session" });
   refreshStatus();
   await Promise.race([S.sessionEnded.promise, sleep(END_SESSION_TIMEOUT_MS)]);
-  await finishSession({ drain: false });
+  await finishSession({ drain: false, stopReason: "encerrado_pelo_cliente" });
 }
 
 /** Encerramento único (botão, session_ended do servidor ou queda da conexão). */
-function finishSession({ drain, error = null }) {
+function finishSession({ drain, error = null, stopReason = "fim_da_sessao" }) {
   if (S.finishing) return S.finishing;
   S.finishing = (async () => {
     if (S.phase === "active") S.phase = "ending";
@@ -886,7 +924,8 @@ function finishSession({ drain, error = null }) {
     refreshStatus();
     if (drain) await waitUntil(() => !agentSpeaking(), DRAIN_TIMEOUT_MS);
     const leftovers = activeSegments();
-    if (leftovers.length) stopSegments(leftovers);
+    // "fim_da_sessao": áudio cortado porque a sessão acabou antes de ele terminar (conta como incompleto).
+    if (leftovers.length) stopSegments(leftovers, stopReason);
 
     const blob = await stopRecording();
     try {
@@ -1141,7 +1180,7 @@ function addAgentBubble(seg) {
   const b = makeBubble("msg-agent is-pending");
   b.text.textContent = seg.text;
   b.li.dataset.segmentId = seg.segment_id;
-  const kindLabel = KIND_LABELS[seg.kind] || (seg.kind !== "resposta" ? seg.kind : null);
+  const kindLabel = seg.provisional ? null : KIND_LABELS[seg.kind] || (seg.kind !== "resposta" ? seg.kind : null);
   if (kindLabel) addTag(b.meta, kindLabel, "tag-kind");
   appendMessage(b.li);
   return b;

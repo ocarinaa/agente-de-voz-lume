@@ -31,7 +31,7 @@ from lume.agent.state import Card, SessionState
 from lume.agent.tools import TOOLS, tool_definitions
 from lume.config import Settings, get_settings
 from lume.kb.retriever import KnowledgeBase, normalize
-from lume.observability.store import EventStore
+from lume.observability.store import EventStore, mask_text
 from lume.observability.telemetry import current_ids, setup_tracing, tracer
 from lume.versions import versions
 
@@ -66,6 +66,7 @@ class Segment:
     asks_confirmation: bool = False
     delivered: bool = False
     interrupted: bool = False
+    provisional: bool = False  # frase do especialista antes de ele decidir se usa ferramenta (vira resposta/espera)
 
 
 def _id(prefix: str) -> str:
@@ -103,6 +104,9 @@ class Conversation:
         self.segments: dict[str, Segment] = {}
         self._turn_id: str | None = None
         self._response_id: str | None = None
+        self._turn_trace: tuple[str | None, str | None] = (None, None)  # trace do turno em andamento
+        self._in_turn = False
+        self._wait_said = False  # já houve mensagem de espera neste turno
         self._lock = asyncio.Lock()
         self._ended_logged = False
         self.inflight: set[asyncio.Task] = set()  # ferramentas em execução (sobrevivem a interrupção/desconexão)
@@ -111,6 +115,8 @@ class Conversation:
     # ================================================================ eventos
     def emit(self, type_: str, payload: dict | None = None, **kw: Any) -> int:
         trace_id, span_id = current_ids()
+        if trace_id is None:  # evento de outra tarefa durante o turno (ex.: mensagem de espera): mesmo trace
+            trace_id, span_id = self._turn_trace
         return self.store.add_event(
             type=type_,
             session_id=self.state.session_id,
@@ -281,7 +287,16 @@ class Conversation:
         metrics: dict[str, Any] = {}
         span_attrs = {"session.id": st.session_id, "turn.index": st.turn_index, "gen_ai.conversation.id": st.session_id}
         with tracer().start_as_current_span("turno", attributes=span_attrs):
+            self._turn_trace, self._in_turn, self._wait_said = current_ids(), True, False
             try:
+                # Privacidade (R-21): senha/código/número de cartão dito pelo cliente não chega ao modelo nem ao log.
+                masked = mask_text(utterance)
+                if masked != utterance:
+                    self.emit(
+                        "guardrail",
+                        {"stage": "pre_llm", "rule": "dado_sensivel_na_fala", "action": "mascarado"},
+                    )
+                    utterance = masked
                 self.emit("user_utterance", {"text": utterance, "chars": len(utterance), **meta})
 
                 # 0. fala vazia / inaudível (R-12)
@@ -362,9 +377,11 @@ class Conversation:
                     st.ended = True
                 completed = True
             finally:
+                self._in_turn = False
                 self._commit(turn_msgs, completed)
                 metrics["total_ms"] = round((time.perf_counter() - t0) * 1000, 1)
                 self.emit("turn_end", {"completed": completed, **metrics})
+                self._turn_trace = (None, None)
                 if st.ended:
                     await self.end("cliente_encerrou")
 
@@ -387,7 +404,9 @@ class Conversation:
             except Exception as e:
                 route, info, source = _keyword_route(utterance, st), {"error": type(e).__name__}, "fallback_regras"
         ms = round((time.perf_counter() - t0) * 1000, 1)
-        self.emit("routing", {**route, "source": source, "latency_ms": ms, "model": info.get("model")})
+        # Só os campos do schema (decisões observáveis); nada de texto livre do modelo no log (R-36).
+        decision = {k: route.get(k) for k in ROUTER_SCHEMA["required"]}
+        self.emit("routing", {**decision, "source": source, "latency_ms": ms, "model": info.get("model")})
         return route, ms
 
     async def _specialist_loop(
@@ -439,12 +458,14 @@ class Conversation:
                         "ou se preferir eu encaminho para um especialista.",
                         "fallback",
                     )
+                    self._classify(iter_segments, "resposta")  # parte da resposta já falada antes da falha
                     turn_msgs.append(self._assistant_text(self._spoken(iter_segments) or "(falha)"))
                     return
                 finally:
                     if deltas is not None and hasattr(deltas, "aclose"):
                         await deltas.aclose()  # corta a geração no servidor quando a guarda interrompe
                 if blocked:
+                    self._classify(iter_segments, "resposta")
                     turn_msgs.append(self._assistant_text(self._spoken(iter_segments)))
                     return
                 final = await stream.final()
@@ -550,7 +571,8 @@ class Conversation:
             self.inflight.add(task)
             task.add_done_callback(self.inflight.discard)
             done, _ = await asyncio.wait({task}, timeout=FILLER_AFTER_S)
-            if not done and not spoke_before:
+            if not done and not spoke_before and not self._wait_said:
+                self._wait_said = True
                 yield self._new_segment("Só um momento, estou verificando.", "espera")
             result, is_error = await (asyncio.shield(task) if TOOLS[name]["side_effect"] else task)
         yield {
@@ -578,8 +600,17 @@ class Conversation:
             )
             return self._new_segment(res.replacement or "", "substituicao_guardrail")
         seg = self._new_segment(sentence, "espera", asks=asks_confirmation(sentence, self.state))
+        seg.provisional = True  # _classify decide no fim da iteração: resposta, ou espera se vier ferramenta
         iter_segments.append(seg)
         return seg
+
+    def wait_segment(self, text: str) -> Segment | None:
+        """Mensagem de espera da APLICAÇÃO (canal de voz): o turno está demorando e nada foi dito ainda (R-13).
+        Texto fixo, sem dado de negócio; registrado como segmento "espera" do turno em andamento."""
+        if not self._in_turn or self.state.ended:
+            return None
+        self._wait_said = True
+        return self._new_segment(text, "espera")
 
     def _new_segment(self, text: str, kind: SegmentKind, asks: bool = False) -> Segment:
         seg = Segment(
@@ -597,7 +628,7 @@ class Conversation:
 
     def _classify(self, segs: list[Segment], kind: SegmentKind) -> None:
         for s in segs:
-            s.kind = kind
+            s.kind, s.provisional = kind, False
             self.emit("segment_classified", {"segment_id": s.segment_id, "kind": kind})
 
     # ================================================================ histórico
@@ -679,5 +710,4 @@ def _keyword_route(utterance: str, st: SessionState) -> dict:
         "correcao_de_contexto": False,
         "fala_incompleta": False,
         "precisa_esclarecer": intent == "incompreensivel",
-        "justificativa": "roteador de contingência por palavras-chave",
     }

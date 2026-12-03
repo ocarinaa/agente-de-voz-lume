@@ -121,8 +121,18 @@ _PAN = re.compile(r"\b(?<!-)(?:\d[ .-]?){13,19}\b")
 _SECRET_KEYS = {"senha", "cvv", "codigo_seguranca", "api_key", "authorization", "token"}
 
 
+# Segredo DITO pelo cliente ("minha senha é 1234", "o código do SMS é 482 910"): os dígitos saem do registro e do
+# texto enviado ao modelo. "cartão final 4821" não é segredo (lookbehind), protocolo também não (sem palavra-chave).
+_SPOKEN_SECRET = re.compile(
+    r"\b(senha|cvv|token|c[oó]digo(?: de seguran[cç]a| do sms| que recebi| recebido)?)\b"
+    r"([^\d]{0,25}?)(?<!final )(\d(?:[\s.-]?\d){2,9})",
+    re.IGNORECASE,
+)
+
+
 def mask_text(text: str) -> str:
-    return _PAN.sub("[NUMERO_CARTAO_REMOVIDO]", text)
+    text = _PAN.sub("[NUMERO_CARTAO_REMOVIDO]", text)
+    return _SPOKEN_SECRET.sub(r"\1\2[SEGREDO_REMOVIDO]", text)
 
 
 def sanitize(value: Any) -> Any:
