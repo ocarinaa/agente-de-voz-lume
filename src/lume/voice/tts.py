@@ -25,14 +25,25 @@ CHUNK_SECONDS = 0.2  # tamanho dos blocos entregues pelo Piper
 PIPER_DIR = ROOT / "models" / "piper"
 
 ELEVENLABS_URL = "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream"
-# "Talia - Warm Soft Guide": voz Infinity da ElevenLabs (substituta oficial da voz padrão "Sarah").
-# As vozes padrão antigas expiram em 31/12/2026 e não existem em contas criadas após março/2026.
-# Para uma voz nativa pt-BR, defina ELEVENLABS_VOICE_ID no .env.
-DEFAULT_VOICE_ID = "OZ0L6eISlOejga3XjDFt"
+# "Sarah": voz padrão da ElevenLabs, aceita no plano gratuito via API (testado em 03/12/2026). Vozes da biblioteca
+# (ex.: "Talia", "Rachel") respondem HTTP 402 "paid_plan_required" no plano gratuito. A ElevenLabs anunciou o fim
+# das vozes padrão antigas em 31/12/2026 (depois da entrega); para outra voz, defina ELEVENLABS_VOICE_ID no .env.
+DEFAULT_VOICE_ID = "EXAVITQu4vr4xnSDxMaL"
 
 
 class TTSError(Exception):
-    """Falha conhecida do provedor de TTS (HTTP, timeout, modelo ausente...)."""
+    """Falha conhecida do provedor de TTS (HTTP, timeout, modelo ausente...).
+
+    `permanent=True`: tentar de novo não adianta (chave sem permissão, plano sem acesso à voz, voz inexistente).
+    """
+
+    def __init__(self, message: str, permanent: bool = False) -> None:
+        super().__init__(message)
+        self.permanent = permanent
+
+
+# HTTP que não melhora com nova tentativa: autenticação, pagamento/plano, permissão, voz inexistente, pedido inválido
+PERMANENT_HTTP = {401, 402, 403, 404, 422}
 
 
 class TTSProvider(Protocol):
@@ -149,7 +160,9 @@ class ElevenLabsTTS:
             ) as resp:
                 if resp.status_code != 200:
                     detail = (await resp.aread())[:300].decode("utf-8", "replace")
-                    raise TTSError(f"ElevenLabs HTTP {resp.status_code}: {detail}")
+                    raise TTSError(
+                        f"ElevenLabs HTTP {resp.status_code}: {detail}", permanent=resp.status_code in PERMANENT_HTTP
+                    )
                 async for data in resp.aiter_bytes():
                     data = carry + data
                     cut = len(data) - len(data) % 2
@@ -170,6 +183,9 @@ class FallbackTTS:
 
     Depois que o primeiro chunk saiu, não há troca (o cliente já está ouvindo a voz do primário):
     um erro no meio do áudio sobe como TTSError para quem chamou tratar.
+
+    Erro permanente do primário (ex.: HTTP 402 plano sem acesso à voz) desliga o primário até o processo
+    reiniciar: sem isso, cada frase esperaria o erro de novo antes de cair no fallback (latência inútil).
     """
 
     def __init__(
@@ -184,9 +200,16 @@ class FallbackTTS:
         self.name = f"{primary.name}+{fallback.name}" if fallback else primary.name
         self.last_provider_used = ""  # observabilidade: quem gerou o último áudio
         self.last_error: str | None = None  # motivo da última troca para o fallback
+        self.primary_disabled: str | None = None  # motivo do desligamento por erro permanente
 
     async def stream(self, text: str) -> AsyncIterator[bytes]:
         self.last_error = None
+        if self.primary_disabled and self.fallback is not None:
+            self.last_error = f"{self.primary.name} desativado: {self.primary_disabled}"
+            self.last_provider_used = self.fallback.name
+            async for chunk in self.fallback.stream(text):
+                yield chunk
+            return
         chunks = self.primary.stream(text)
         try:
             first = await asyncio.wait_for(anext(chunks), self.first_chunk_timeout_s)
@@ -203,6 +226,9 @@ class FallbackTTS:
             self.last_error = f"{self.primary.name}: {reason}"
             if self.fallback is None:
                 raise TTSError(self.last_error) from exc
+            if getattr(exc, "permanent", False):
+                self.primary_disabled = reason[:200]
+                log.error("TTS %s desativado até reiniciar (erro permanente): %s", self.primary.name, reason[:200])
             log.warning(
                 "TTS %s falhou antes do 1º chunk (%s); usando %s",
                 self.primary.name,

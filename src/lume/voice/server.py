@@ -275,7 +275,8 @@ class VoiceSession:
         meta = {
             "utterance_id": utt_id,
             "speech_start_ms": header.get("speech_start_ms"),
-            "speech_end_ms": header.get("speech_end_ms"),
+            "speech_end_ms": header.get("speech_end_ms"),  # último quadro com voz (relógio do cliente)
+            "vad_decision_ms": header.get("vad_decision_ms"),  # decisão do VAD (relógio do cliente)
             "stt_ms": tr.latency_ms,
             "audio_ms": tr.audio_ms,
             "avg_logprob": round(tr.avg_logprob, 3),

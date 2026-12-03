@@ -614,10 +614,13 @@ function floatToPcm16(samples) {
 
 function sendUserAudio(audio, startTs, endTs) {
   const utteranceId = newId("utt");
-  // "Primeiro áudio" desta fala: do speech_end_ms até o playback start do 1º segmento de uma resposta NOVA.
+  // Fim da fala = último quadro com voz (o cliente parou de falar). endTs é a DECISÃO do VAD, ~REDEMPTION_MS
+  // depois: medir a partir dela esconderia essa espera do cliente. As duas vão para o servidor.
+  const voiceEnd = S.lastVoiceTs >= startTs && S.lastVoiceTs <= endTs ? S.lastVoiceTs : endTs;
+  // "Primeiro áudio" desta fala: do fim da fala até o playback start do 1º segmento de uma resposta NOVA.
   S.pendingMetric = {
     utteranceId,
-    speechEndMs: endTs,
+    speechEndMs: voiceEnd,
     known: new Set(S.knownResponses),
     firstAudioMs: null,
     firstSeq: null,
@@ -628,7 +631,8 @@ function sendUserAudio(audio, startTs, endTs) {
     type: "user_audio",
     utterance_id: utteranceId,
     speech_start_ms: r1(startTs),
-    speech_end_ms: r1(endTs),
+    speech_end_ms: r1(voiceEnd), // último quadro com voz
+    vad_decision_ms: r1(endTs), // quando o VAD decidiu que a fala acabou
     samples: audio.length,
   });
   if (ok) sendBinary(floatToPcm16(audio), { type: "user_audio_pcm", utterance_id: utteranceId });

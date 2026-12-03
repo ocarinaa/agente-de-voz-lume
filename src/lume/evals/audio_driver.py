@@ -19,11 +19,13 @@ comparado com o texto aprovado (WER, R-15). Nada do bloco `esperado` do cenário
 from __future__ import annotations
 
 import asyncio
-import threading
+import subprocess
+import sys
 import time
 import wave
 from typing import Any
 
+import httpx
 import numpy as np
 
 from lume.config import get_settings
@@ -31,7 +33,7 @@ from lume.evals.runner import BankControl, wait_for_event
 from lume.evals.schema import Cenario, Turno
 from lume.evals.wer import wer
 from lume.observability.store import EventStore
-from lume.voice.stt import STT_SAMPLE_RATE
+from lume.voice.stt import STT_SAMPLE_RATE, SpeechToText
 from lume.voice.tts import TTS_SAMPLE_RATE, PiperTTS, resample_pcm16
 
 VOICE_PORT = 8765  # porta própria: não conflita com um servidor de voz "ao vivo" na 8000
@@ -42,19 +44,41 @@ NOISE_SNR_DB = -3.0  # ruído mais forte que a fala: "áudio pouco claro"
 
 
 # ===================================================================== servidor de voz e navegador
-def _start_voice_server(port: int) -> Any:
-    import uvicorn
-
-    from lume.voice.server import app
-
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True, name="voice-server").start()
+def _start_voice_server(port: int) -> subprocess.Popen:
+    """Servidor de voz em PROCESSO PRÓPRIO, como em produção. No mesmo processo do runner e do Playwright ele
+    disputaria o interpretador (GIL) e os tempos medidos ficariam piores do que os reais (medido: STT 0,6 s
+    isolado contra 1,8–2,7 s no mesmo processo)."""
+    log_path = get_settings().data_dir / "voice_server_eval.log"
+    log_path = log_path if log_path.is_absolute() else get_settings()._abs(log_path)
+    log = open(log_path, "w", encoding="utf-8")  # noqa: SIM115 - fica aberto enquanto o processo vive
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "lume.voice.server:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--log-level",
+            "warning",
+        ],
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
     deadline = time.monotonic() + SERVER_START_TIMEOUT_S
-    while not server.started:
-        if time.monotonic() > deadline:
-            raise RuntimeError("servidor de voz não subiu")
-        time.sleep(0.1)
-    return server
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"servidor de voz terminou ao subir (código {proc.returncode}); veja {log_path}")
+        try:
+            if httpx.get(f"http://127.0.0.1:{port}/api/health", timeout=1).status_code == 200:
+                return proc
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.5)
+    proc.terminate()
+    raise RuntimeError(f"servidor de voz não respondeu em {SERVER_START_TIMEOUT_S}s; veja {log_path}")
 
 
 async def _launch_browser(pw: Any) -> Any:
@@ -83,8 +107,11 @@ def _with_noise(samples: np.ndarray, snr_db: float = NOISE_SNR_DB, seed: int = 7
 
 # ===================================================================== driver
 class AudioDriver:
-    def __init__(self, store: EventStore, server: Any, pw: Any, browser: Any, piper: PiperTTS) -> None:
-        self.store, self.server, self.pw, self.browser, self.piper = store, server, pw, browser, piper
+    def __init__(
+        self, store: EventStore, server: subprocess.Popen, pw: Any, browser: Any, piper: PiperTTS, stt: SpeechToText
+    ) -> None:
+        self.store, self.server, self.pw, self.browser = store, server, pw, browser
+        self.piper, self.stt = piper, stt  # voz do cliente e STT para o WER (o do servidor fica no outro processo)
         self.settings = get_settings()
         self.bank = BankControl(self.settings)
         self.base_url = f"http://127.0.0.1:{VOICE_PORT}"
@@ -97,14 +124,19 @@ class AudioDriver:
         s = get_settings()
         server = await asyncio.to_thread(_start_voice_server, VOICE_PORT)
         piper = await asyncio.to_thread(PiperTTS, s.piper_voice)
+        stt = await asyncio.to_thread(SpeechToText, s)
         pw = await async_playwright().start()
         browser = await _launch_browser(pw)
-        return cls(store, server, pw, browser, piper)
+        return cls(store, server, pw, browser, piper, stt)
 
     async def stop(self) -> None:
         await self.browser.close()
         await self.pw.stop()
-        self.server.should_exit = True
+        self.server.terminate()
+        try:
+            await asyncio.to_thread(self.server.wait, 10)
+        except subprocess.TimeoutExpired:
+            self.server.kill()
 
     # ------------------------------------------------------------------ um cenário
     async def run(self, cen: Cenario, run_id: str) -> tuple[str, dict]:
@@ -229,8 +261,6 @@ class AudioDriver:
 
     # ------------------------------------------------------------------ WER do áudio do agente (R-15)
     async def _wer(self, sid: str) -> tuple[list[float], list[dict]]:
-        from lume.voice import server as voice_server
-
         events = self.store.events(sid)
         played = {
             e["payload"].get("segment_id")
@@ -245,7 +275,7 @@ class AudioDriver:
                 continue  # só trechos que tocaram até o fim (interrompidos não contam)
             with wave.open(str(self.settings.audio_dir / p["audio_file"]), "rb") as w:
                 pcm, rate = w.readframes(w.getnframes()), w.getframerate()
-            tr = await asyncio.to_thread(voice_server.services.stt.transcribe, pcm, rate)
+            tr = await asyncio.to_thread(self.stt.transcribe, pcm, rate)
             ref = texts.get(p["segment_id"], "")
             detail.append(
                 {"segment_id": p["segment_id"], "texto": ref, "transcrito": tr.text, "wer": wer(ref, tr.text)}

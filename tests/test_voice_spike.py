@@ -84,14 +84,23 @@ def test_stt_audio_vazio_nao_inventa_texto(stt):
 
 
 class FakeTTS:
-    def __init__(self, name: str, chunks: list[bytes], fail_at: int | None = None, delay_s: float = 0.0):
+    def __init__(
+        self,
+        name: str,
+        chunks: list[bytes],
+        fail_at: int | None = None,
+        delay_s: float = 0.0,
+        permanent: bool = False,
+    ):
         self.name, self.chunks, self.fail_at, self.delay_s = name, chunks, fail_at, delay_s
+        self.permanent, self.calls = permanent, 0
 
     async def stream(self, text: str) -> AsyncIterator[bytes]:
+        self.calls += 1
         await asyncio.sleep(self.delay_s)
         for i, chunk in enumerate(self.chunks):
             if i == self.fail_at:
-                raise TTSError(f"{self.name} caiu")
+                raise TTSError(f"{self.name} caiu", permanent=self.permanent)
             yield chunk
 
 
@@ -118,6 +127,24 @@ async def test_sem_troca_depois_do_primeiro_chunk():
     with pytest.raises(TTSError):
         await _coletar(tts)
     assert tts.last_provider_used == "primario"
+
+
+async def test_erro_permanente_desliga_o_primario_nas_proximas_frases():
+    """Ex.: HTTP 402 (plano sem acesso à voz). Sem o desligamento, toda frase pagaria a espera do erro."""
+    primario = FakeTTS("primario", [b"PP"], fail_at=0, permanent=True)
+    tts = FallbackTTS(primario, FakeTTS("reserva", [b"RR"]))
+    assert await _coletar(tts) == b"RR"
+    assert await _coletar(tts) == b"RR"
+    assert primario.calls == 1  # a segunda frase nem tenta o primário
+    assert "desativado" in (tts.last_error or "")
+
+
+async def test_erro_temporario_continua_tentando_o_primario():
+    primario = FakeTTS("primario", [b"PP"], fail_at=0, permanent=False)
+    tts = FallbackTTS(primario, FakeTTS("reserva", [b"RR"]))
+    await _coletar(tts)
+    await _coletar(tts)
+    assert primario.calls == 2
 
 
 async def test_primario_ok_nao_usa_fallback():
