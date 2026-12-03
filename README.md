@@ -60,8 +60,8 @@ Abra `http://127.0.0.1:8000`, escolha a cliente (Mariana: 2 cartões; Rafael: 1 
 **Iniciar atendimento** e fale. **Encerrar atendimento** fecha a sessão. A identidade vem dessa escolha, que faz o
 papel da sessão autenticada; dizer outro nome na conversa não muda nada.
 
-O painel "Falhas da API simulada", na mesma página, injeta latência, erro, timeout, resposta perdida ou
-indisponibilidade por endpoint, em tempo de execução.
+O link "Modo demonstração · injeção de falhas", na mesma página, abre a gaveta que injeta latência, erro,
+timeout, resposta perdida ou indisponibilidade por endpoint, em tempo de execução.
 
 Conversa em texto com o mesmo agente, útil para depurar (precisa da API simulada no ar):
 
@@ -113,15 +113,24 @@ Para economizar a cota da ElevenLabs nas rodadas comparativas, use a mesma voz l
 $env:TTS_PROVIDER="piper"; uv run lume eval --label depois
 ```
 
-## Painel
+## Painel (Observabilidade)
 
-```powershell
-uv run lume painel
-```
+No próprio app, aba **Observabilidade** (`http://127.0.0.1:8000/#observabilidade`), alimentada só pelos eventos
+persistidos (`/api/obs`, somente leitura):
 
-Abre em `http://127.0.0.1:8501` (só local, sem telemetria). Tem quatro páginas: Operação, Qualidade, Detalhe da
-conversa e Curadoria humana. As populações (ao vivo, eval, simulação, replay) aparecem sempre separadas.
-Se `DASHBOARD_PASSWORD` estiver preenchido no `.env`, o painel pede a senha.
+- **Visão geral**: atendimentos, resolução, tempos p50/p95/n, volume, guardrails, ferramentas, conversas recentes.
+- **Performance**: primeiro áudio, resposta útil e interrupção (relógio do navegador), turnos fora da amostra por
+  motivo, ferramentas por desfecho, esforço do cliente e as definições.
+- **Qualidade e segurança**: resultado por dimensão, falhas críticas, cobertura, fila de investigação, prevenção
+  × detecção posterior e comparação de execuções (antes/depois).
+- **Conversas**: lista filtrável; o detalhe tem gravação, áudio por trecho, transcrição, roteamento, ferramentas,
+  fontes, guardrails, tempos, avaliação automática e a **Curadoria humana** (gravada à parte da automática).
+
+Filtros de origem (ao vivo, eval, simulação, replay; uma por vez), período, jornada e versão. Qualquer ponto,
+barra ou linha problemática abre a conversa com a evidência. Se `DASHBOARD_PASSWORD` estiver preenchido no `.env`,
+a API pede a senha.
+
+O painel Streamlit anterior continua disponível (`uv run lume painel`, porta 8501) até ser aposentado.
 
 ## Testes
 
@@ -142,8 +151,8 @@ src/lume/
   agent/          orquestrador, roteador e especialistas, ferramentas, autorização, confirmação, guarda de saída
   bank/           API bancária simulada (FastAPI + SQLite) com injeção de falhas
   kb/             base de conhecimento (Markdown) + BM25 + quarentena de documentos maliciosos
-  voice/          servidor WebSocket, STT, TTS e o cliente web (HTML + JS, VAD no navegador)
-  observability/  eventos correlacionados (SQLite), OpenTelemetry, mascaramento, métricas
+  voice/          servidor WebSocket, STT, TTS, pronúncia (fala.py) e o cliente web (HTML + JS, VAD, orbe WebGL)
+  observability/  eventos correlacionados (SQLite), OpenTelemetry, mascaramento, métricas, API da Observabilidade
   evals/          catálogo, avaliadores, runner, driver de áudio (Playwright), WER
   dashboard.py    painel Streamlit
 evals/scenarios/  24 cenários YAML        evals/results/  resultados versionados

@@ -14,7 +14,8 @@ from pathlib import Path
 # 1.2: latência: o especialista não anuncia antes de usar ferramenta; roteador sem raciocínio (LLM_ROUTER_EFFORT=none)
 # 1.2.1: roteador: dúvida geral nunca "precisa esclarecer" (regressão do J05 achada na rodada depois-latencia)
 # 1.2.2: pronúncia no TTS (voice/fala.py): "Lúmi", final do cartão e protocolo com pausas
-AGENT_VERSION = "1.2.2"
+# 1.2.3: roteador: fala afirmativa citando o cartão pendente é confirmação "sim" (M02 da rodada oficial)
+AGENT_VERSION = "1.2.3"
 # 1.1: alvos de tempo informativos; dimensão parcial = não observado; completude do áudio
 # 1.2: bloqueio recusado pela API não conta como cartão errado (F03); desconexão do cliente não é silêncio (F04);
 #      WER lê códigos dígito a dígito (V04); S04 sem o termo que a própria cliente diz

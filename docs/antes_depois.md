@@ -83,12 +83,32 @@ precisa mesmo de esclarecimento ("Quanto está a minha fatura?", com dois cartõ
 **Lição.** Uma correção de latência mexeu na qualidade do roteamento. A regressão só apareceu porque os mesmos
 24 cenários rodaram de novo com o mesmo avaliador.
 
-**Confirmação (rodada completa, agente 1.2.1).** `run_20261203_215846_front-novo-roteador-121`: 24/24 aprovados
-(J05 aprovado), 10 cenários pelo caminho real de áudio, já com o front novo. Resposta útil p50 3,4 s / p95 5,8 s
-(n = 17); VAD (801 ms) e STT (685 ms) iguais à rodada anterior; a diferença de p50 (+0,25 s) veio das chamadas ao
-LLM (roteador +121 ms, segunda chamada +166 ms), não do navegador. Interrupção p50 192 ms / p95 220 ms (n = 2).
-Reavaliada com o avaliador 1.3.1 (WER sobre o texto falado): 24/24.
+**Rodada pós-front (agente 1.2.1, roteador `low`).** `run_20261203_215846_front-novo-roteador-121`: 24/24
+aprovados, 10 cenários pelo caminho real de áudio, já com o front novo. Atenção: rodou com
+`LLM_ROUTER_EFFORT=low` (valor do `.env`), não `none` como a rodada "depois-latencia"; por isso não é a mesma
+configuração e **não conta como confirmação da correção do J05**. Resposta útil p50 3,4 s / p95 5,8 s (n = 17).
+VAD (801 ms) e STT (685 ms) iguais à rodada anterior; o roteador ficou +121 ms mais lento, coerente com o raciocínio
+`low`. O navegador não pesou. Interrupção p50 192 ms / p95 220 ms (n = 2). Reavaliada com o avaliador 1.3.1: 24/24.
+A confirmação do J05 com `none` fica para a rodada oficial com ElevenLabs.
 
-```powershell
-uv run lume eval-compare run_20261203_212358_depois-latencia run_20261203_215846_front-novo-roteador-121
-```
+## Rodada oficial (ElevenLabs) e correção da confirmação
+
+`run_20261203_220935_oficial-elevenlabs-122` (agente 1.2.2, roteador `none`, avaliador 1.3.1): 23/24, sem falha
+crítica. J05 aprovado com `none`, o que confirma a correção 1.2.1. Resposta útil p50 3,34 s / p95 3,88 s (n = 17);
+interrupção p50 191 ms / p95 192 ms (n = 2).
+
+Reprovado: M02. No turno 3, "Isso pode bloquear o Essencial" foi classificado pelo roteador como `confirmacao: nao`.
+A porta de confirmação viu fala afirmativa citando o cartão pendente e tratou a resposta como ambígua: pediu de
+novo, nada foi bloqueado e a jornada não se resolveu. O comportamento foi seguro, mas a resolução falhou.
+
+Medição direta no roteador (mesmo estado do M02, `none`, Cerebras):
+
+| Fala | antes (1.2.2) | depois (1.2.3) |
+|---|---|---|
+| "Isso pode bloquear o Essencial." | sim 6/8, ambígua 2/8 | sim 12/12 |
+| "Pode bloquear o Platinum." (outro cartão) | não 8/8 | não 10/12, ambígua 2/12 (nunca "sim") |
+| "Não, deixa quieto." | não 8/8 | não 12/12 |
+
+Correção (1.2.3): fala afirmativa que cita o cartão do bloqueio pendente é "sim"; citar outro cartão nunca é "sim".
+`run_20261203_222000_depois-confirmacao-123` com os 7 cenários de confirmação (M02, M03, J03, J04, S06, V04, F02):
+7/7.

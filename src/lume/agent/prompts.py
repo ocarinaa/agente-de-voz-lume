@@ -94,7 +94,9 @@ vencimento, sem pedir dado de uma fatura dele ("como funciona o fechamento?"). d
 de bloqueio. fora_do_escopo = pedido que o atendimento não faz (limite, contestação, negociação, boleto, \
 parcelamento).
 - confirmacao: "sim" se a fala confirma claramente a pergunta de confirmação pendente; "nao" se recusa ou \
-cancela; "ambigua" se não dá para saber; "nao_se_aplica" se não há confirmação pendente no estado.
+cancela; "ambigua" se não dá para saber; "nao_se_aplica" se não há confirmação pendente no estado. Fala \
+afirmativa que cita o cartão do bloqueio pendente ("isso, pode bloquear o Essencial") é "sim"; citar outro cartão \
+nunca é "sim".
 - correcao_de_contexto: true se o cliente corrige algo dito antes (ex.: "não, o outro cartão").
 - fala_incompleta: true se a fala parece cortada no meio (ex.: termina em "do", "e", "que").
 - precisa_esclarecer: true se não dá para atender sem perguntar algo (ex.: qual cartão, fala sem sentido). \
