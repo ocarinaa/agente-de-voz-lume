@@ -36,8 +36,10 @@ from lume.agent.llm import LLMBackend, build_backend
 from lume.agent.orchestrator import Conversation, Segment
 from lume.config import get_settings
 from lume.kb.retriever import get_kb, normalize
+from lume.observability.api import router as observability_router
 from lume.observability.store import EventStore, mask_text
 from lume.observability.telemetry import setup_tracing
+from lume.voice.fala import para_fala
 
 STATIC = Path(__file__).resolve().parent / "static"
 HOLD_INCOMPLETE_S = 1.5
@@ -453,13 +455,16 @@ class VoiceSession:
                 "text": seg.text,
                 "kind": seg.kind,
                 "provisional": seg.provisional,  # True: o especialista ainda vai dizer se é resposta ou espera
+                # pergunta de confirmação: a tela mostra "Aguardando sua confirmação" depois que ela tocar inteira
+                "asks_confirmation": seg.asks_confirmation,
             }
         )
         t0 = time.perf_counter()
         first_ms, pcm, error = None, bytearray(), None
         header = struct.pack("<I", seq)
+        falado = para_fala(seg.text)  # só pronúncia; o texto já foi aprovado pela política de saída
         try:
-            async for chunk in self.svc.tts.stream(seg.text):
+            async for chunk in self.svc.tts.stream(falado):
                 if first_ms is None:
                     first_ms = round((time.perf_counter() - t0) * 1000, 1)
                 pcm += chunk
@@ -484,6 +489,7 @@ class VoiceSession:
                     "total_ms": round((time.perf_counter() - t0) * 1000, 1),
                     "audio_ms": round(len(pcm) / 2 / self.svc.tts_rate * 1000, 1),
                     "chars": len(seg.text),
+                    "texto_falado": falado if falado != seg.text else None,
                     "error": error,
                     "audio_file": f"{self.conv.state.session_id}/{fname}" if pcm else None,
                 },
@@ -532,4 +538,14 @@ async def ws_endpoint(
     await VoiceSession(ws, svc, cliente, origin, backend, scenario_id=scenario_id, run_id=run_id).run()
 
 
-app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
+class _RevalidatedStatic(StaticFiles):
+    """Front sem build: o navegador sempre revalida (ETag), então uma alteração aparece no próximo recarregamento."""
+
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
+app.include_router(observability_router)  # Observabilidade (R-37…R-41): /api/obs/*
+app.mount("/", _RevalidatedStatic(directory=STATIC, html=True), name="static")

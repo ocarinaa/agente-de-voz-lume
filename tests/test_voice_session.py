@@ -188,3 +188,21 @@ async def test_falso_inicio_de_fala_durante_a_pausa_volta_a_espera_curta(h, tmp_
     await vs.turn_task  # o turno começa com o que foi dito, sem esperar os 10 s
     assert h.events("user_utterance")[-1]["payload"]["text"] == "Quero saber o valor da fatura do"
     assert h.events("pause_hold")[-1]["payload"]["motivo"] == "falso_inicio_de_fala"
+
+
+async def test_pergunta_de_confirmacao_chega_marcada_ao_navegador(h, tmp_path):
+    """O navegador só mostra "Aguardando sua confirmação" para o trecho que o servidor marcou como a pergunta de
+    confirmação; a frase de explicação antes dela não é marcada."""
+    await h.start()
+    vs = _session(h, tmp_path)
+    h.routes.append(route("bloquear_cartao", "cartoes"))
+    h.script(
+        [tool("propor_bloqueio", final="4821", motivo="perda")],
+        [text("O bloqueio é definitivo. Você confirma o bloqueio definitivo do cartão Platinum final 4821?")],
+    )
+    await vs._new_utterance("perdi meu cartão platinum, quero bloquear", {})
+    await vs.turn_task
+
+    marcados = {m["text"]: m["asks_confirmation"] for m in vs.ws.of("segment_start")}
+    assert marcados["Você confirma o bloqueio definitivo do cartão Platinum final 4821?"] is True
+    assert marcados["O bloqueio é definitivo."] is False

@@ -31,6 +31,7 @@ O modelo decide o que pedir; a aplicação decide o que executar e o que pode se
 | Na ferramenta | Falhas e limites | timeout de 2,5 s, 1 nova tentativa só em leitura, máx. 4 chamadas por turno, chave de idempotência na escrita | `test_loop_de_ferramentas_e_interrompido`, F01 |
 | Depois da ferramenta | Resultado | resultado validado (operação de outro cartão é rejeitada). Resultado desconhecido → `consultar_operacao` antes de anunciar | `test_resposta_perdida_e_reconciliada_sem_duplicar`, F02 |
 | **Antes do áudio** | OutputGuard | cada frase é conferida antes do TTS: número completo de cartão, pedido de credencial, sucesso sem operação concluída, valor/data/protocolo que não veio de ferramenta, prazo/percentual sem fonte. A frase barrada **não é sintetizada**: entra uma frase segura | `test_politica_de_saida_impede_conteudo_proibido_de_chegar_ao_tts` |
+| Antes do áudio | Pronúncia | depois da guarda, só a forma falada muda: "Lume" vira "Lúmi", final do cartão e protocolo dígito a dígito com pausas. Nada é acrescentado; o WER compara o áudio com esse texto falado | `tests/test_fala.py` |
 | Antes do áudio | Silêncio | sem nada para falar em 2,5 s / 6 s, a aplicação fala uma mensagem de espera fixa | `test_modelo_lento_gera_mensagem_de_espera…`, F04 |
 | Depois do ocorrido | Avaliadores e painel | conferem de novo o que foi falado e o estado final do banco; servem para medir, não para prevenir | 24 cenários |
 

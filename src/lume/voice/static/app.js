@@ -3,7 +3,9 @@
  *
  * Caminho do áudio
  *   entrada: microfone → Silero VAD v5 (@ricky0123/vad-web) → fala recortada (PCM16 16 kHz) → WebSocket
- *   saída:   WebSocket → frames PCM16 22050 Hz por segmento → fila Web Audio → GainNode (ducking) → alto-falante
+ *   saída:   WebSocket → frames PCM16 22050 Hz por segmento → fila Web Audio → GainNode (ducking)
+ *            → GainNode de volume (botão, nunca mudo) → alto-falante
+ *   orbe (orb.js): AnalyserNodes PASSIVOS na saída (depois do ducking) e no microfone; não alteram nada.
  *
  * Barge-in (R-10, R-14): decidido e medido AQUI, no relógio do navegador (performance.now()).
  *   onSpeechStart com áudio tocando/agendado → ducking imediato (ganho 0,15) e guarda detect_ts_ms
@@ -16,6 +18,8 @@
  *         5 barge-in · 6 VAD e envio da fala · 7 WebSocket · 8 início/fim da sessão · 9 gravação
  *         10 interface · 11 injeção de falhas · 12 hooks de teste (window.__lume, ?testmic=1)
  */
+
+import { createOrb } from "./orb.js";
 
 // =====================================================================================
 // 1. Configuração
@@ -50,6 +54,12 @@ const DEFAULT_TTS_SAMPLE_RATE = 22050;
 const STT_SAMPLE_RATE = 16000;
 const END_SESSION_TIMEOUT_MS = 5000; // espera pelo session_ended depois de "Encerrar atendimento"
 const DRAIN_TIMEOUT_MS = 20000; // espera máxima para o áudio restante terminar ao fim da sessão
+// Botão de volume: reduz, nunca silencia. Um trecho mudo ainda contaria como "ouvido até o fim", e um "sim"
+// a uma pergunta de confirmação que a cliente não ouviu seria aceito (R-17, R-14).
+const VOLUME_LOW = 0.35;
+const ANALYSER_FFT = 1024; // orbe: FFT e suavização dos analisadores passivos
+const ANALYSER_SMOOTHING = 0.8;
+const INTERRUPTED_LABEL_MS = 1500; // rótulo "Interrompido" depois de um barge-in (só visual)
 
 const PARAMS = new URLSearchParams(location.search);
 const TEST_MIC = PARAMS.get("testmic") === "1";
@@ -59,12 +69,10 @@ const CLIENTES = {
   "C-100231": { nome: "Mariana Costa Ribeiro", cartoes: 2 },
   "C-100587": { nome: "Rafael Almeida Nunes", cartoes: 1 },
 };
+// Na conversa, só as notas que a cliente precisa distinguir; os demais tipos de trecho ficam na Observabilidade.
 const KIND_LABELS = {
-  saudacao: "saudação",
-  espera: "aguarde",
-  substituicao_guardrail: "guardrail",
-  fallback: "fallback",
-  esclarecimento: "esclarecimento",
+  substituicao_guardrail: "resposta substituída pela política de saída",
+  fallback: "resposta de contingência",
 };
 // Segmento do agente: pending (só o texto chegou) → scheduled (áudio agendado) → playing → done.
 // Saídas alternativas: interrupted (parado depois de soar), discarded (descartado sem soar), empty (sem áudio).
@@ -101,6 +109,11 @@ const S = {
   sessionEnded: null,
   finishing: null,
   resolution: null,
+  volume: null, // GainNode do botão de volume (piso VOLUME_LOW: a cliente precisa ouvir a confirmação)
+  analyserOut: null, // orbe: voz do agente (passivo)
+  analyserIn: null, // orbe: microfone (passivo)
+  micMuted: false,
+  lastBargeInTs: 0,
 };
 const events = []; // TODOS os eventos enviados, recebidos e locais (window.__lume.events)
 const metrics = []; // métricas medidas no cliente (primeiro áudio, interrupção)
@@ -223,6 +236,14 @@ function agentSpeaking() {
   return hasActiveAudio() || activeSegments().some((s) => s.state === "scheduled" || s.state === "playing");
 }
 
+/** Analisador passivo para o orbe: só lê o sinal, não altera a reprodução nem o VAD. */
+function makeAnalyser() {
+  const an = S.ctx.createAnalyser();
+  an.fftSize = ANALYSER_FFT;
+  an.smoothingTimeConstant = ANALYSER_SMOOTHING;
+  return an;
+}
+
 function rampGain(target, seconds) {
   if (!S.outGain) return;
   const gain = S.outGain.gain;
@@ -241,6 +262,7 @@ function onSegmentStart(m) {
     text: m.text || "",
     kind: m.kind || "resposta",
     provisional: !!m.provisional, // o servidor ainda vai dizer se é resposta ou espera (segment_kind)
+    asksConfirmation: !!m.asks_confirmation, // pergunta de confirmação do bloqueio
     state: "pending",
     firstStartCtx: null, // relógio do AudioContext
     lastEndCtx: null,
@@ -253,6 +275,7 @@ function onSegmentStart(m) {
     el: null,
   };
   S.segBySeq.set(seg.seq, seg);
+  setAwaitingConfirmation(false); // a Lume voltou a falar
   seg.el = addAgentBubble(seg);
   S.knownResponses.add(seg.response_id);
   if (S.cancelledResponses.has(seg.response_id)) {
@@ -395,6 +418,8 @@ function markSegmentEnded(seg) {
     client_ts_ms: r1(seg.endPerf),
   });
   renderSegment(seg);
+  // Só a pergunta ouvida até o fim deixa a confirmação pendente (a mesma regra do servidor).
+  if (seg.asksConfirmation) setAwaitingConfirmation(true);
   refreshStatus();
 }
 
@@ -523,6 +548,8 @@ function bargeIn(sp, segs) {
   res.discarded.forEach(sendDiscarded);
 
   sp.bargedIn = true;
+  S.lastBargeInTs = performance.now();
+  setTimeout(refreshStatus, INTERRUPTED_LABEL_MS + 50); // tira o rótulo "Interrompido"
   metrics.push({
     type: "interruption",
     ms: r1(stopLatencyMs),
@@ -574,7 +601,6 @@ async function createVad() {
 function onVadFrame(probs) {
   const p = probs?.isSpeech ?? 0;
   if (p >= POSITIVE_SPEECH_THRESHOLD) S.lastVoiceTs = performance.now();
-  $("statusOrb").style.setProperty("--vad", p.toFixed(2));
 }
 
 function onVadSpeechStart() {
@@ -593,6 +619,7 @@ function onVadSpeechRealStart() {
   const t = performance.now();
   const sp = S.speech ?? (S.speech = { detectTs: t, duringPlayback: false, confirmed: false, bargedIn: false });
   sp.confirmed = true;
+  setAwaitingConfirmation(false); // a cliente respondeu (o servidor decide se vale como confirmação)
   const during = hasActiveAudio();
   if (during) stopAgentForUserSpeech(sp); // (b) fala confirmada → barge-in
   send({ type: "vad", event: "speech_real_start", client_ts_ms: r1(t), during_playback: during });
@@ -842,7 +869,12 @@ async function startSession(clienteId, origin = DEFAULT_ORIGIN) {
   S.ctx.resume().catch(() => {});
   S.ctx.onstatechange = onAudioContextStateChange;
   S.outGain = S.ctx.createGain();
-  S.outGain.connect(S.ctx.destination);
+  S.volume = S.ctx.createGain();
+  S.volume.gain.value = UI.lowVolume ? VOLUME_LOW : 1;
+  S.outGain.connect(S.volume);
+  S.volume.connect(S.ctx.destination);
+  S.analyserOut = makeAnalyser();
+  S.outGain.connect(S.analyserOut); // derivação passiva: o analisador não vai para o alto-falante
   if (TEST_MIC) ensureTestMic();
 
   S.clienteId = clienteId;
@@ -858,6 +890,8 @@ async function startSession(clienteId, origin = DEFAULT_ORIGIN) {
       : await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
         });
+    S.analyserIn = makeAnalyser();
+    S.ctx.createMediaStreamSource(S.micStream).connect(S.analyserIn); // passivo: não vai para o alto-falante
     S.vad = await createVad();
     await S.vad.start();
     logEvent("local", "vad_ready", { model: VAD_MODEL });
@@ -895,7 +929,19 @@ async function abortStart(err) {
   }
   await S.ctx?.close().catch(() => {});
   await S.testCtx?.close().catch(() => {});
-  Object.assign(S, { phase: "idle", vad: null, micStream: null, ws: null, ctx: null, outGain: null, testCtx: null, testDest: null });
+  Object.assign(S, {
+    phase: "idle",
+    vad: null,
+    micStream: null,
+    ws: null,
+    ctx: null,
+    outGain: null,
+    volume: null,
+    analyserOut: null,
+    analyserIn: null,
+    testCtx: null,
+    testDest: null,
+  });
   showStartScreen();
   refreshStatus();
 }
@@ -938,6 +984,7 @@ function finishSession({ drain, error = null, stopReason = "fim_da_sessao" }) {
     await uploadRecording(blob);
 
     S.phase = "ended";
+    setAwaitingConfirmation(false);
     logEvent("local", "session_finished", { resolution: S.resolution, error });
     refreshStatus();
     renderEnded();
@@ -1013,20 +1060,30 @@ async function uploadRecording(blob) {
 // 10. Interface
 // =====================================================================================
 const STATUS_TEXT = {
-  idle: ["Pronto", ""],
-  connecting: ["Conectando…", "Preparando microfone, detector de voz e conexão."],
-  listening: ["Ouvindo", "Pode falar."],
-  thinking: ["Pensando", "Processando sua solicitação…"],
-  speaking: ["Falando", "Fale a qualquer momento para interromper."],
-  ending: ["Encerrando…", ""],
-  ended: ["Atendimento encerrado", ""],
-  offline: ["Desconectado", "A conexão com o servidor caiu."],
+  idle: ["Pronto para conversar", "Toque no microfone para começar."],
+  connecting: ["Conectando...", "Preparando microfone, detector de voz e conexão."],
+  listening: ["Ouvindo você", ""],
+  thinking: ["Processando...", ""],
+  speaking: ["Lume está falando", "Fale a qualquer momento para interromper."],
+  ending: ["Encerrando...", ""],
+  ended: ["Atendimento encerrado", "Toque no microfone para um novo atendimento."],
+  offline: ["Conexão perdida", "O atendimento foi interrompido."],
 };
+const SESSION_BADGE = {
+  idle: ["none", "Sem sessão"],
+  connecting: ["connecting", "Conectando"],
+  ended: ["ended", "Sessão encerrada"],
+  offline: ["error", "Sessão interrompida"],
+};
+
+/** Estado da interface que não é do áudio: volume escolhido, orbe e indicador de confirmação. */
+const UI = { lowVolume: false, orb: null, awaiting: false };
 
 /**
  * Estado exibido. "Falando" vem do que está REALMENTE tocando aqui (o servidor manda "listening"
  * quando termina de enviar o áudio, não quando ele termina de tocar). Sem áudio tocando, vale o
- * status do servidor; entre segmentos (ex.: consultando uma ferramenta) mostra "Pensando".
+ * status do servidor; entre segmentos (ex.: consultando uma ferramenta) mostra "Processando".
+ * Os valores (idle, listening, speaking…) são o contrato dos testes (waitForStatus): só os rótulos mudam.
  */
 function computeStatus() {
   if (S.phase === "idle") return "idle";
@@ -1038,16 +1095,20 @@ function computeStatus() {
 }
 
 function refreshStatus() {
-  $("endBtn").disabled = S.phase !== "active";
-  $("textInput").disabled = S.phase !== "active";
+  const active = S.phase === "active";
+  $("endBtn").disabled = !active;
+  $("textInput").disabled = !active;
+  renderMicButton();
   const status = computeStatus();
+  renderStatusLabel(status);
   if (status === S.status) return;
   S.status = status;
   logEvent("local", "status", { value: status });
-  const [label, hint] = STATUS_TEXT[status] || [status, ""];
+  UI.orb?.setStatus(status);
   $("statusOrb").dataset.status = status;
-  $("statusLabel").textContent = label;
-  $("statusHint").textContent = hint;
+  const [badgeState, badgeText] = SESSION_BADGE[status] || ["active", "Sessão ativa"];
+  $("sessionBadge").dataset.state = badgeState;
+  $("sessionBadgeText").textContent = badgeText;
   $("callActions").hidden = status === "ended" || status === "offline";
   for (const w of [...statusWaiters]) {
     if (w.value === status) {
@@ -1056,6 +1117,67 @@ function refreshStatus() {
       w.resolve(status);
     }
   }
+}
+
+/** Rótulo sob o orbe. "Interrompido" é só visual: o estado real já voltou a "ouvindo". */
+function renderStatusLabel(status) {
+  let [label, hint] = STATUS_TEXT[status] || [status, ""];
+  if (status === "listening" && performance.now() - S.lastBargeInTs < INTERRUPTED_LABEL_MS) {
+    label = "Interrompido · ouvindo você";
+  }
+  if (S.micMuted && (status === "listening" || status === "speaking" || status === "thinking")) {
+    hint = "Microfone desligado. Toque no microfone para voltar a falar.";
+  }
+  if ($("statusLabel").textContent !== label) $("statusLabel").textContent = label;
+  if ($("statusHint").textContent !== hint) $("statusHint").textContent = hint;
+}
+
+/** Microfone: inicia o atendimento; durante ele, desliga/religa a captação; depois, abre um novo. */
+function renderMicButton() {
+  const btn = $("micBtn");
+  const active = S.phase === "active";
+  let label = "Iniciar atendimento";
+  if (active) label = S.micMuted ? "Ligar o microfone" : "Desligar o microfone";
+  else if (S.phase === "ended") label = "Novo atendimento";
+  else if (S.phase !== "idle") label = "Aguarde";
+  btn.disabled = S.phase === "starting" || S.phase === "ending";
+  btn.setAttribute("aria-pressed", String(active && S.micMuted));
+  btn.setAttribute("aria-label", label);
+  btn.title = label;
+}
+
+function onMicClick() {
+  if (S.phase === "idle") return startFromUi();
+  if (S.phase === "ended") return location.reload();
+  if (S.phase !== "active" || !S.micStream) return;
+  // Desliga a trilha: o VAD passa a receber silêncio e uma fala em andamento termina normalmente.
+  S.micMuted = !S.micMuted;
+  S.micStream.getAudioTracks().forEach((t) => (t.enabled = !S.micMuted));
+  logEvent("local", "mic_muted", { muted: S.micMuted });
+  refreshStatus();
+}
+
+function onVolumeClick() {
+  UI.lowVolume = !UI.lowVolume;
+  if (S.volume && S.ctx) S.volume.gain.setTargetAtTime(UI.lowVolume ? VOLUME_LOW : 1, S.ctx.currentTime, 0.02);
+  const btn = $("volumeBtn");
+  btn.setAttribute("aria-pressed", String(UI.lowVolume));
+  const label = UI.lowVolume ? "Voltar ao volume normal" : "Reduzir o volume da Lume";
+  btn.setAttribute("aria-label", label);
+  btn.title = UI.lowVolume ? "Volume reduzido (não silencia)" : "Reduzir o volume (não silencia)";
+  logEvent("local", "volume", { low: UI.lowVolume });
+}
+
+function startFromUi() {
+  const clienteId = document.querySelector('input[name="cliente"]:checked')?.value || "C-100231";
+  $("startBtn").disabled = true;
+  startSession(clienteId).catch(() => {}); // o erro já aparece na tela
+}
+
+function setAwaitingConfirmation(on) {
+  UI.awaiting = on;
+  $("awaitingConfirmation").hidden = !on;
+  if (on) scrollTranscript();
 }
 
 function showAlert(text, kind = "error") {
@@ -1080,7 +1202,7 @@ function showStartScreen() {
   $("startScreen").hidden = false;
   $("startBtn").disabled = false;
   $("conversation").replaceChildren();
-  $("sessionInfo").hidden = true;
+  $("sessionInfo").textContent = "Nenhum atendimento em andamento.";
 }
 
 function renderSessionInfo(cliente) {
@@ -1090,8 +1212,7 @@ function renderSessionInfo(cliente) {
   strong.textContent = nome;
   const code = document.createElement("code");
   code.textContent = S.sessionId;
-  info.replaceChildren(strong, ` · ${cliente?.id || S.clienteId} · sessão `, code);
-  info.hidden = false;
+  info.replaceChildren(strong, document.createElement("br"), `${cliente?.id || S.clienteId} · sessão `, code);
 }
 
 function renderUserSpeaking() {
@@ -1105,36 +1226,54 @@ function renderEnded() {
   $("endedText").textContent = parts.join(" ");
   $("endedPanel").hidden = false;
   $("callActions").hidden = true;
+  scrollTranscript();
+}
+
+function scrollTranscript() {
+  const box = $("transcriptScroll");
+  box.scrollTop = box.scrollHeight;
 }
 
 function appendMessage(li) {
-  const conv = $("conversation");
-  conv.append(li);
-  conv.scrollTop = conv.scrollHeight;
+  $("conversation").append(li);
+  scrollTranscript();
 }
 
-function makeBubble(cls) {
+const clock = (d = new Date()) => d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+
+/** Mensagem sem balão: quem fala, horário à direita, texto e uma linha discreta de notas. */
+function makeMessage(cls, who) {
   const li = document.createElement("li");
   li.className = `msg ${cls}`;
-  const bubble = document.createElement("div");
-  bubble.className = "bubble";
+  const head = document.createElement("div");
+  head.className = "msg-head";
+  const name = document.createElement("span");
+  name.className = "who";
+  name.textContent = who;
+  const when = document.createElement("time");
+  when.className = "when";
+  const now = new Date();
+  when.dateTime = now.toISOString();
+  when.textContent = clock(now);
+  head.append(name, when);
   const text = document.createElement("p");
   text.className = "text";
   const meta = document.createElement("div");
   meta.className = "meta";
-  bubble.append(text, meta);
-  li.append(bubble);
+  li.append(head, text, meta);
   return { li, text, meta, stateTag: null };
 }
 
+/** Nota discreta (ex.: "baixa confiança", "trecho interrompido"). Nunca usa só a cor. */
 function addTag(meta, label, cls = "") {
   const tag = document.createElement("span");
-  tag.className = `tag ${cls}`.trim();
+  tag.className = `note ${cls === "tag-warn" ? "is-warn" : ""}`.trim();
   tag.textContent = label;
   meta.append(tag);
   return tag;
 }
 
+/** Tempo medido no navegador: guardado na mensagem, visível com "Mostrar tempos" (perfil). */
 function addMetric(meta, label, ms, title) {
   const span = document.createElement("span");
   span.className = "metric";
@@ -1152,17 +1291,17 @@ function addSystemNote(text) {
   appendMessage(li);
 }
 
-const userBubbles = new Map(); // utterance_id → bolha
+const userBubbles = new Map(); // utterance_id → mensagem
 
 function addUserBubble(utteranceId, text, source) {
-  const b = makeBubble("msg-user");
+  const b = makeMessage("msg-user", "Você");
   if (text === null) {
     b.li.classList.add("is-pending");
     b.text.textContent = "…";
   } else {
     b.text.textContent = text;
   }
-  if (source === "texto") addTag(b.meta, "texto");
+  if (source === "texto") addTag(b.meta, "digitado");
   userBubbles.set(utteranceId, b);
   appendMessage(b.li);
   return b;
@@ -1176,21 +1315,39 @@ function onTranscript(m) {
   if (typeof m.stt_ms === "number") addMetric(b.meta, "transcrição", m.stt_ms, "Tempo do STT, medido no relógio do servidor.");
 }
 
+/**
+ * Cada frase da Lume é um trecho com estado próprio (pendente, tocando, interrompido, não reproduzido).
+ * Frases da mesma resposta ficam na mesma mensagem, mas cada uma mantém o seu estado: o que não foi
+ * ouvido nunca aparece como ouvido.
+ */
 function addAgentBubble(seg) {
-  const b = makeBubble("msg-agent is-pending");
-  b.text.textContent = seg.text;
-  b.li.dataset.segmentId = seg.segment_id;
-  const kindLabel = seg.provisional ? null : KIND_LABELS[seg.kind] || (seg.kind !== "resposta" ? seg.kind : null);
-  if (kindLabel) addTag(b.meta, kindLabel, "tag-kind");
-  appendMessage(b.li);
-  return b;
+  const last = $("conversation").lastElementChild;
+  let block;
+  if (last?.classList.contains("msg-agent") && last.dataset.responseId === seg.response_id && last._block) {
+    block = last._block;
+    block.text.append(" ");
+  } else {
+    block = makeMessage("msg-agent", "Lume");
+    block.li.dataset.responseId = seg.response_id;
+    block.li._block = block;
+    appendMessage(block.li);
+  }
+  const span = document.createElement("span");
+  span.className = "seg is-pending";
+  span.dataset.segmentId = seg.segment_id;
+  span.textContent = seg.text;
+  block.text.append(span);
+  const kindLabel = seg.provisional ? null : KIND_LABELS[seg.kind];
+  if (kindLabel) addTag(block.meta, kindLabel);
+  scrollTranscript();
+  return { li: block.li, text: span, meta: block.meta, stateTag: null };
 }
 
-const SEGMENT_STATE_TAGS = { interrupted: "interrompido", discarded: "não reproduzido", empty: "sem áudio" };
+const SEGMENT_STATE_TAGS = { interrupted: "trecho interrompido", discarded: "trecho não reproduzido", empty: "trecho sem áudio" };
 
 function renderSegment(seg) {
   if (!seg.el) return;
-  seg.el.li.className = `msg msg-agent is-${seg.state}`;
+  seg.el.text.className = `seg is-${seg.state}`;
   const label = SEGMENT_STATE_TAGS[seg.state];
   if (label && !seg.el.stateTag) seg.el.stateTag = addTag(seg.el.meta, label, "tag-warn");
   else if (label) seg.el.stateTag.textContent = label;
@@ -1200,6 +1357,7 @@ function sendText(text) {
   const clean = String(text ?? "").trim();
   if (!clean || S.phase !== "active") return false;
   if (!send({ type: "text_input", text: clean })) return false;
+  setAwaitingConfirmation(false);
   addUserBubble(newId("txt"), clean, "texto");
   S.pendingMetric = null; // "primeiro áudio" só é medido a partir de fala
   S.serverStatus = "thinking";
@@ -1207,20 +1365,99 @@ function sendText(text) {
   return true;
 }
 
+// ----------------------------------------------------------------- navegação (Atendimento | Observabilidade)
+let obsModule = null;
+
+/** As duas telas vivem na mesma página: trocar de aba não derruba o atendimento em andamento. */
+function showView() {
+  const view = location.hash.startsWith("#observabilidade") ? "observabilidade" : "atendimento";
+  document.body.dataset.view = view;
+  $("viewAtendimento").hidden = view !== "atendimento";
+  $("viewObservabilidade").hidden = view !== "observabilidade";
+  document.querySelectorAll(".tab").forEach((a) => {
+    if (a.dataset.view === view) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  document.title = view === "observabilidade" ? "Lume — Observabilidade" : "Lume — Atendimento por voz";
+  if (view === "observabilidade") {
+    obsModule ??= import("./obs.js").then((m) => m.mountObservability($("viewObservabilidade")));
+    obsModule.then((obs) => obs?.refresh?.()).catch((err) => showAlert(`Observabilidade: ${err.message}`));
+  }
+}
+
+function initProfileMenu() {
+  const btn = $("profileBtn");
+  const menu = $("profileMenu");
+  const close = () => {
+    menu.hidden = true;
+    btn.setAttribute("aria-expanded", "false");
+  };
+  btn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    menu.hidden = !menu.hidden;
+    btn.setAttribute("aria-expanded", String(!menu.hidden));
+  });
+  document.addEventListener("click", (ev) => {
+    if (!menu.hidden && !menu.contains(ev.target)) close();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") close();
+  });
+  $("techToggle").addEventListener("change", (ev) => document.body.classList.toggle("show-tech", ev.target.checked));
+}
+
+function initFaultDrawer() {
+  const drawer = $("faultDrawer");
+  const toggle = $("faultToggle");
+  const set = (open) => {
+    drawer.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    if (open) $("faultEndpoint").focus();
+    else toggle.focus();
+  };
+  toggle.addEventListener("click", () => set(drawer.hidden));
+  $("faultClose").addEventListener("click", () => set(false));
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !drawer.hidden) set(false);
+  });
+}
+
+function initOrb() {
+  const host = $("statusOrb");
+  try {
+    UI.orb = createOrb(host, $("orbCanvas"), {
+      bars: [...document.querySelectorAll(".activity .bar")],
+      // agente falando → voz dele; ouvindo → microfone; demais estados → movimento procedural
+      analyserFor: (status) => {
+        if (status === "speaking") return S.analyserOut;
+        if (status === "listening" && !S.micMuted) return S.analyserIn;
+        return null;
+      },
+    });
+    UI.orb.setStatus(S.status);
+  } catch (err) {
+    console.warn("[lume] Orbe desativado:", err); // só visual: o atendimento segue funcionando
+    host.classList.add("orb-fallback-on");
+  }
+}
+
 function initUi() {
   $("testmicBadge").hidden = !TEST_MIC;
-  $("startBtn").addEventListener("click", () => {
-    const clienteId = document.querySelector('input[name="cliente"]:checked')?.value || "C-100231";
-    $("startBtn").disabled = true;
-    startSession(clienteId).catch(() => {}); // o erro já aparece na tela
-  });
+  $("startBtn").addEventListener("click", startFromUi);
+  $("micBtn").addEventListener("click", onMicClick);
+  $("volumeBtn").addEventListener("click", onVolumeClick);
   $("endBtn").addEventListener("click", () => endByUser());
   $("restartBtn").addEventListener("click", () => location.reload());
   $("textForm").addEventListener("submit", (ev) => {
     ev.preventDefault();
     if (sendText($("textInput").value)) $("textInput").value = "";
   });
+  initProfileMenu();
+  initFaultDrawer();
   initFaultPanel();
+  initOrb();
+  window.addEventListener("hashchange", showView);
+  showView();
 }
 
 // =====================================================================================

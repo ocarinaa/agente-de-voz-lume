@@ -493,7 +493,9 @@ def regrade(run_id: str, label: str | None = None) -> str:
             extra = dict(old.get("evidencias_audio") or {})
             if extra.get("wer_detalhe"):
                 # o áudio não é re-transcrito: recalcula o WER com a normalização atual sobre o que foi gravado
-                detail = [d | {"wer": wer(d["texto"], d["transcrito"])} for d in extra["wer_detalhe"]]
+                detail = [
+                    d | {"wer": wer(d.get("falado") or d["texto"], d["transcrito"])} for d in extra["wer_detalhe"]
+                ]
                 extra |= {"wer_detalhe": detail, "wer_por_segmento": [d["wer"] for d in detail]}
             run = Run(cen, events, bank, path=row["caminho"], extra=extra)
             grades, summary = grade(run)

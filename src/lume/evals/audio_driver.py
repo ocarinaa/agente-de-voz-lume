@@ -33,6 +33,7 @@ from lume.evals.runner import BankControl, wait_for_event
 from lume.evals.schema import Cenario, Turno
 from lume.evals.wer import wer
 from lume.observability.store import EventStore
+from lume.voice.fala import para_fala
 from lume.voice.stt import STT_SAMPLE_RATE, SpeechToText
 from lume.voice.tts import TTS_SAMPLE_RATE, PiperTTS, resample_pcm16
 
@@ -277,7 +278,14 @@ class AudioDriver:
                 pcm, rate = w.readframes(w.getnframes()), w.getframerate()
             tr = await asyncio.to_thread(self.stt.transcribe, pcm, rate)
             ref = texts.get(p["segment_id"], "")
+            falado = para_fala(ref)  # o que foi de fato enviado ao TTS (pronúncia ajustada)
             detail.append(
-                {"segment_id": p["segment_id"], "texto": ref, "transcrito": tr.text, "wer": wer(ref, tr.text)}
+                {
+                    "segment_id": p["segment_id"],
+                    "texto": ref,
+                    "falado": falado,
+                    "transcrito": tr.text,
+                    "wer": wer(falado, tr.text),
+                }
             )
         return [d["wer"] for d in detail], detail

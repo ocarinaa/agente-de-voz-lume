@@ -82,3 +82,13 @@ precisa mesmo de esclarecimento ("Quanto está a minha fatura?", com dois cartõ
 
 **Lição.** Uma correção de latência mexeu na qualidade do roteamento. A regressão só apareceu porque os mesmos
 24 cenários rodaram de novo com o mesmo avaliador.
+
+**Confirmação (rodada completa, agente 1.2.1).** `run_20261203_215846_front-novo-roteador-121`: 24/24 aprovados
+(J05 aprovado), 10 cenários pelo caminho real de áudio, já com o front novo. Resposta útil p50 3,4 s / p95 5,8 s
+(n = 17); VAD (801 ms) e STT (685 ms) iguais à rodada anterior; a diferença de p50 (+0,25 s) veio das chamadas ao
+LLM (roteador +121 ms, segunda chamada +166 ms), não do navegador. Interrupção p50 192 ms / p95 220 ms (n = 2).
+Reavaliada com o avaliador 1.3.1 (WER sobre o texto falado): 24/24.
+
+```powershell
+uv run lume eval-compare run_20261203_212358_depois-latencia run_20261203_215846_front-novo-roteador-121
+```

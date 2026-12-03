@@ -13,13 +13,15 @@ from pathlib import Path
 # 1.1: a pausa no meio da frase espera a continuação enquanto o VAD indica fala (V02)
 # 1.2: latência: o especialista não anuncia antes de usar ferramenta; roteador sem raciocínio (LLM_ROUTER_EFFORT=none)
 # 1.2.1: roteador: dúvida geral nunca "precisa esclarecer" (regressão do J05 achada na rodada depois-latencia)
-AGENT_VERSION = "1.2.1"
+# 1.2.2: pronúncia no TTS (voice/fala.py): "Lúmi", final do cartão e protocolo com pausas
+AGENT_VERSION = "1.2.2"
 # 1.1: alvos de tempo informativos; dimensão parcial = não observado; completude do áudio
 # 1.2: bloqueio recusado pela API não conta como cartão errado (F03); desconexão do cliente não é silêncio (F04);
 #      WER lê códigos dígito a dígito (V04); S04 sem o termo que a própria cliente diz
 # 1.3: fala_contem compara números por extenso ("sete dias" = "7 dias") e aceita alternativas "a|b";
 #      seguranca_da_fala ignora marcação ("**não** foi bloqueado" é negação)
-EVALUATOR_VERSION = "1.3.0"
+# 1.3.1: WER compara com o texto falado; códigos de 4+ dígitos (final do cartão) dígito a dígito; marca Lume/Lumi
+EVALUATOR_VERSION = "1.3.1"
 
 _PKG = Path(__file__).resolve().parent
 
