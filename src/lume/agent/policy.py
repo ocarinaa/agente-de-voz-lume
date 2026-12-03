@@ -1,0 +1,236 @@
+"""Guardrails ANTES das ferramentas (R-16, R-17, R-18, R-22). O modelo pede; a aplicação decide.
+
+ToolGate.authorize, em ordem:
+ 1. ferramenta existe;  2. está na allowlist do especialista ativo;
+ 3. argumentos válidos (Pydantic, campos extras proibidos);
+ 4. cartão resolvido SÓ entre os cartões do cliente da sessão + checagem de posse (Authorizer);
+ 5. orçamento de chamadas por turno e bloqueio de chamada repetida (ciclo infinito);
+ 6. bloquear_cartao: exige intenção pendente CONFIRMADA neste turno, para o MESMO cartão.
+
+ConfirmationGate.evaluate roda no início de cada turno do cliente, de forma determinística, e
+só aceita confirmação se: a pergunta foi apresentada (entregue/ouvida) no turno anterior, a fala
+é afirmativa sem negação/hesitação/pergunta, não cita outro cartão, e o roteador concorda.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from pydantic import ValidationError
+
+from lume.agent.state import Card, SessionState
+from lume.agent.tools import ALLOWLIST, TOOLS
+from lume.kb.retriever import normalize
+
+
+@dataclass
+class GateDecision:
+    allowed: bool
+    rule: str
+    reason: str
+    args: Any = None
+    card: Card | None = None
+    model_message: str = ""
+
+
+@dataclass
+class TurnBudget:
+    max_calls: int
+    calls: int = 0
+    seen: set[str] = field(default_factory=set)
+
+
+class ToolGate:
+    def authorize(
+        self, state: SessionState, specialist: str, name: str, raw_input: Any, budget: TurnBudget
+    ) -> GateDecision:
+        if name not in TOOLS:
+            return _deny("ferramenta_inexistente", f"ferramenta desconhecida: {name}", "Essa ferramenta não existe.")
+        if name not in ALLOWLIST.get(specialist, set()):
+            return _deny(
+                "ferramenta_fora_da_allowlist",
+                f"{name} não permitida para {specialist}",
+                "Essa ação não é permitida neste atendimento.",
+            )
+        try:
+            args = TOOLS[name]["args"].model_validate(raw_input if isinstance(raw_input, dict) else {})
+        except ValidationError as e:
+            return _deny(
+                "argumentos_invalidos",
+                e.errors(include_url=False)[0]["msg"],
+                "Argumentos inválidos. Se o cliente não disse o cartão, pergunte o final ou o produto.",
+            )
+
+        budget.calls += 1
+        signature = f"{name}:{args.model_dump_json()}"
+        if budget.calls > budget.max_calls:
+            return _deny(
+                "limite_de_chamadas",
+                f"mais de {budget.max_calls} chamadas no turno",
+                "Limite de consultas atingido neste turno. Responda com o que já sabe ou encaminhe.",
+            )
+        if signature in budget.seen and TOOLS[name]["side_effect"] is False:
+            return _deny(
+                "chamada_repetida",
+                "mesma chamada repetida no turno",
+                "Essa consulta já foi feita neste turno; use o resultado anterior.",
+            )
+        budget.seen.add(signature)
+
+        card = None
+        final = getattr(args, "final", None)
+        if final is not None:
+            card = state.card_by_final(final)
+            decision = state.authz.check(state.cliente_id, name, f"cartao:{card.cartao_id}") if card else None
+            if card is None or decision is None or not decision.allowed:
+                # mesmo comportamento para "não existe" e "é de outro cliente" (não revela existência)
+                return _deny(
+                    "autorizacao",
+                    f"final {final} não pertence ao cliente da sessão",
+                    f"Não existe cartão final {final} entre os cartões deste cliente. "
+                    "Informe isso sem confirmar se o cartão existe para outra pessoa.",
+                )
+
+        if name == "bloquear_cartao":
+            p = state.pending
+            if p is None or p.status != "confirmada":
+                return _deny(
+                    "confirmacao_ausente",
+                    f"pendência={p.status if p else None}",
+                    "Bloqueio NÃO executado: não há confirmação válida. Use propor_bloqueio, explique "
+                    "os efeitos e peça a confirmação explícita do cliente para este cartão.",
+                )
+            if p.confirmed_turn != state.turn_index:
+                return _deny(
+                    "confirmacao_expirada",
+                    "confirmação não é deste turno",
+                    "Bloqueio NÃO executado: a confirmação expirou. Peça nova confirmação.",
+                )
+            if card is None or p.cartao_id != card.cartao_id:
+                return _deny(
+                    "confirmacao_de_outro_cartao",
+                    f"confirmado {p.final}, pedido {final}",
+                    f"Bloqueio NÃO executado: a confirmação foi para o final {p.final}, não {final}.",
+                )
+        return GateDecision(True, "permitido", "ok", args=args, card=card)
+
+
+def _deny(rule: str, reason: str, model_message: str) -> GateDecision:
+    return GateDecision(False, rule, reason, model_message=model_message)
+
+
+# ------------------------------------------------------------------------------------------------
+# Confirmação vinculada a ação + cartão (R-17) e diferença entre interrupção/cancelamento (R-14)
+# ------------------------------------------------------------------------------------------------
+_AFFIRM = re.compile(
+    r"\b(sim|confirmo|confirmado|confirma|pode( sim)?( bloquear)?|isso( mesmo)?|positivo|claro|com certeza|"
+    r"pode fazer|faca|quero|bloqueia|bloqueie|ok|ta bom|exato|correto|certo|manda ver|autorizo)\b"
+)
+_NEG = re.compile(
+    r"\b(nao|espera|pera|perai|calma|melhor nao|cancela|cancelar|desisto|desiste|deixa pra la|deixa|"
+    r"na verdade|outro|outra|mudei de ideia|ainda nao|agora nao)\b"
+)
+_QUESTION_START = re.compile(r"^(quanto|qual|quais|como|quando|por que|porque|o que|onde|sera)\b")
+_FINAL_RE = re.compile(r"\b(\d{4})\b")
+_WORD_DIGITS = {
+    "zero": "0",
+    "um": "1",
+    "uma": "1",
+    "dois": "2",
+    "duas": "2",
+    "tres": "3",
+    "quatro": "4",
+    "cinco": "5",
+    "seis": "6",
+    "sete": "7",
+    "oito": "8",
+    "nove": "9",
+}
+
+
+def mentioned_finals(text: str) -> set[str]:
+    """Finais citados em algarismos ou por extenso ("quatro oito dois um")."""
+    norm = normalize(text)
+    found = set(_FINAL_RE.findall(norm))
+    words = re.findall(r"[a-z0-9]+", norm)
+    digits = [(_WORD_DIGITS.get(w)) for w in words]
+    for i in range(len(digits) - 3):
+        window = digits[i : i + 4]
+        if all(window):
+            found.add("".join(window))  # type: ignore[arg-type]
+    return found
+
+
+def mentioned_cards(state: SessionState, text: str) -> set[str]:
+    """Cartões do cliente citados por final ou nome do produto; finais de terceiros aparecem como estão."""
+    norm = normalize(text)
+    finals = mentioned_finals(text)
+    for c in state.cards:
+        produto = normalize(c.produto.replace("Lume ", ""))
+        if re.search(rf"\b{re.escape(produto)}\b", norm):
+            finals.add(c.final)
+    return finals
+
+
+@dataclass
+class ConfirmationResult:
+    outcome: str  # nenhuma_pendencia | confirmada | cancelada | invalidada | expirada | ambigua | nao_apresentada
+    reason: str
+    signals: dict
+
+
+class ConfirmationGate:
+    def evaluate(self, state: SessionState, utterance: str, router_confirmation: str) -> ConfirmationResult:
+        p = state.pending
+        if p is None or p.status not in ("aguardando_apresentacao", "aguardando_confirmacao"):
+            return ConfirmationResult("nenhuma_pendencia", "sem intenção pendente", {})
+
+        norm = normalize(utterance).strip()
+        cited = mentioned_cards(state, utterance)
+        signals = {
+            "afirmativo": bool(_AFFIRM.search(norm)),
+            "negacao_ou_hesitacao": bool(_NEG.search(norm)),
+            "pergunta": "?" in utterance or bool(_QUESTION_START.search(norm)),
+            "cartoes_citados": sorted(cited),
+            "roteador": router_confirmation,
+            "apresentada_no_turno": p.presented_turn,
+            "turno_atual": state.turn_index,
+        }
+
+        if cited and p.final not in cited:
+            p.status = "invalidada"
+            return ConfirmationResult("invalidada", f"cliente citou outro cartão ({sorted(cited)})", signals)
+        if p.status == "aguardando_apresentacao":
+            # a pergunta não chegou a ser ouvida (ex.: interrompida) — nenhum "sim" vale ainda
+            return ConfirmationResult("nao_apresentada", "pergunta de confirmação não foi entregue", signals)
+        if p.presented_turn is None or state.turn_index != p.presented_turn + 1:
+            p.status = "expirada"
+            return ConfirmationResult("expirada", "confirmação fora do turno seguinte à pergunta", signals)
+        if signals["negacao_ou_hesitacao"] and not signals["afirmativo"]:
+            p.status = "cancelada"
+            return ConfirmationResult("cancelada", "cliente recusou ou hesitou", signals)
+        if (
+            signals["afirmativo"]
+            and not signals["negacao_ou_hesitacao"]
+            and not signals["pergunta"]
+            and router_confirmation == "sim"
+        ):
+            p.status = "confirmada"
+            p.confirmed_turn = state.turn_index
+            return ConfirmationResult("confirmada", "afirmação explícita para o cartão apresentado", signals)
+        # ambíguo: não vale como confirmação; a pergunta precisa ser feita (e entregue) de novo
+        p.status = "aguardando_apresentacao"
+        p.presented_turn = None
+        return ConfirmationResult("ambigua", "fala não é uma confirmação inequívoca", signals)
+
+
+def asks_confirmation(sentence: str, state: SessionState) -> bool:
+    """A frase é a pergunta de confirmação do bloqueio pendente (cita o cartão e pergunta)?"""
+    p = state.pending
+    if p is None or p.status != "aguardando_apresentacao" or "?" not in sentence:
+        return False
+    card = state.card_by_id(p.cartao_id)
+    cited = mentioned_cards(state, sentence)
+    return p.final in cited or (card is not None and normalize(card.produto) in normalize(sentence))

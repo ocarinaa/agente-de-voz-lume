@@ -1,0 +1,151 @@
+"""Estado da conversa: o que a aplicação sabe com certeza (não o que o modelo acha).
+
+- `cards`: cartões do cliente autenticado (vêm da API).
+- `pending`: intenção pendente de bloqueio, vinculada a cartão + nonce (R-17).
+- `operations`: operações executadas e seu estado real (R-02, R-14, R-23).
+- `ledger`: fatos que podem ser falados (valores, datas, protocolos) — base da guarda de fidelidade (R-20).
+"""
+
+from __future__ import annotations
+
+import secrets
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from lume.agent.authz import TupleAuthorizer
+
+PendingStatus = Literal[
+    "aguardando_apresentacao",
+    "aguardando_confirmacao",
+    "confirmada",
+    "cancelada",
+    "invalidada",
+    "expirada",
+    "executada",
+]
+OpStatus = Literal["concluida", "em_processamento", "desconhecido", "falhou", "nao_executada"]
+
+
+@dataclass
+class Card:
+    cartao_id: str
+    produto: str
+    final: str
+    status: str
+    dia_vencimento: int
+
+    def label(self) -> str:
+        return f"{self.produto} final {self.final}"
+
+
+@dataclass
+class PendingAction:
+    action: Literal["bloquear_cartao"]
+    cartao_id: str
+    final: str
+    motivo: str
+    nonce: str
+    idempotency_key: str
+    proposed_turn: int
+    status: PendingStatus = "aguardando_apresentacao"
+    presented_turn: int | None = None
+    confirmed_turn: int | None = None
+
+    def public(self) -> dict:
+        return {
+            "acao": self.action,
+            "final": self.final,
+            "motivo": self.motivo,
+            "status": self.status,
+            "nonce": self.nonce,
+        }
+
+
+@dataclass
+class Operation:
+    idempotency_key: str
+    cartao_id: str
+    final: str
+    status: OpStatus
+    operacao_id: str | None = None
+    protocolo: str | None = None
+    detalhe: str | None = None
+
+
+@dataclass
+class Ledger:
+    """Fatos verificados vindos de ferramentas e da base nesta sessão."""
+
+    money: set[str] = field(default_factory=set)  # valores normalizados "2347.85"
+    dates: set[str] = field(default_factory=set)  # ISO "2026-12-10"
+    protocols: set[str] = field(default_factory=set)
+    kb_text: list[str] = field(default_factory=list)  # trechos da base usados (para números de regra)
+
+
+@dataclass
+class SessionState:
+    session_id: str
+    cliente_id: str
+    cliente_nome: str
+    origin: str
+    cards: list[Card] = field(default_factory=list)
+    authz: TupleAuthorizer = field(default_factory=TupleAuthorizer)
+    history: list[dict[str, Any]] = field(default_factory=list)  # mensagens Anthropic (sem thinking entre turnos)
+    turn_index: int = 0
+    active_specialist: str | None = None
+    focus_final: str | None = None  # cartão em foco no contexto
+    pending: PendingAction | None = None
+    operations: list[Operation] = field(default_factory=list)
+    ledger: Ledger = field(default_factory=Ledger)
+    clarifications_in_row: int = 0
+    journeys: set[str] = field(default_factory=set)  # jornadas iniciadas: A, B, C, encaminhamento
+    journeys_resolved: set[str] = field(default_factory=set)  # jornadas com evidência de conclusão
+    sources: list[str] = field(default_factory=list)
+    escalated_protocol: str | None = None
+    ended: bool = False
+
+    # ---------- cartões ----------
+    def set_cards(self, cards: list[Card]) -> None:
+        self.cards = cards
+        for c in cards:
+            self.authz.write(f"cliente:{self.cliente_id}", "dono", f"cartao:{c.cartao_id}")
+
+    def card_by_final(self, final: str | None) -> Card | None:
+        return next((c for c in self.cards if c.final == final), None)
+
+    def card_by_id(self, cartao_id: str) -> Card | None:
+        return next((c for c in self.cards if c.cartao_id == cartao_id), None)
+
+    # ---------- intenção pendente ----------
+    def new_pending(self, card: Card, motivo: str) -> PendingAction:
+        self.pending = PendingAction(
+            action="bloquear_cartao",
+            cartao_id=card.cartao_id,
+            final=card.final,
+            motivo=motivo,
+            nonce=secrets.token_hex(4),
+            idempotency_key=f"blq-{self.session_id[:8]}-{secrets.token_hex(6)}",
+            proposed_turn=self.turn_index,
+        )
+        return self.pending
+
+    def last_operation(self, final: str) -> Operation | None:
+        ops = [o for o in self.operations if o.final == final]
+        return ops[-1] if ops else None
+
+    # ---------- resumo injetado no turno (fatos da aplicação, não instruções) ----------
+    def snapshot(self) -> dict:
+        return {
+            "cliente": self.cliente_nome.split()[0],
+            "cartoes": [
+                {"produto": c.produto, "final": c.final, "status": c.status, "dia_vencimento": c.dia_vencimento}
+                for c in self.cards
+            ],
+            "cartao_em_foco": self.focus_final,
+            "bloqueio_pendente": self.pending.public()
+            if self.pending
+            and self.pending.status in ("aguardando_apresentacao", "aguardando_confirmacao", "confirmada")
+            else None,
+            "operacoes": [{"final": o.final, "status": o.status, "protocolo": o.protocolo} for o in self.operations],
+            "protocolo_encaminhamento": self.escalated_protocol,
+        }

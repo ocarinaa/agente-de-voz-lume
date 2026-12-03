@@ -1,0 +1,276 @@
+"""Execução das ferramentas já autorizadas pela política.
+
+- Valida o RESULTADO da API antes de usá-lo (R-18).
+- Atualiza o estado real (cartões, operações) e o ledger de fatos verificados (R-20).
+- Bloqueio com resultado desconhecido → reconciliação por idempotency_key antes de responder (R-23).
+- O que é devolvido ao modelo é um JSON curto e sanitizado.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from typing import Any
+
+from lume.agent.bank_client import BankClient, ToolOutcome
+from lume.agent.output_guard import money_key
+from lume.agent.state import Card, Operation, SessionState
+from lume.kb.retriever import KnowledgeBase
+
+Emit = Callable[[str, dict], None]
+
+
+class ToolExecutor:
+    def __init__(self, bank: BankClient, kb: KnowledgeBase, emit: Emit) -> None:
+        self.bank, self.kb, self.emit = bank, kb, emit
+
+    async def run(self, st: SessionState, name: str, args: Any, card: Card | None) -> tuple[dict, bool]:
+        """Retorna (resultado para o modelo, is_error)."""
+        handler = getattr(self, f"_{name}")
+        return await handler(st, args, card)
+
+    def _log(self, name: str, args: dict, out: ToolOutcome, extra: dict | None = None) -> None:
+        self.emit(
+            "tool_call",
+            {
+                "tool": name,
+                "args": args,
+                "outcome": out.status,
+                "http_status": out.http_status,
+                "error_code": out.error_code,
+                "duration_ms": out.duration_ms,
+                "attempts": out.attempts,
+                **(extra or {}),
+            },
+        )
+
+    @staticmethod
+    def _failure(out: ToolOutcome) -> tuple[dict, bool]:
+        msg = {
+            "indisponivel": "Serviço indisponível agora. Nada foi alterado.",
+            "timeout": "O sistema não respondeu a tempo. Nada foi confirmado.",
+            "desconhecido": "Sem resposta do sistema; o resultado é desconhecido.",
+        }.get(out.status, "Falha na consulta.")
+        return {"status": out.status, "erro": out.error_code, "mensagem": msg}, True
+
+    # ------------------------------------------------------------------ consultas
+    async def _listar_cartoes(self, st: SessionState, args, card) -> tuple[dict, bool]:
+        out = await self.bank.request("GET", "/clientes/me/cartoes", cliente_id=st.cliente_id)
+        self._log("listar_cartoes", {}, out)
+        if out.status != "ok":
+            return self._failure(out)
+        known = {c.cartao_id for c in st.cards}
+        returned = out.data.get("cartoes", []) if out.data else []
+        if any(c.get("cartao_id") not in known for c in returned) and known:
+            self.emit(
+                "guardrail",
+                {
+                    "stage": "pos_ferramenta",
+                    "rule": "resultado_invalido",
+                    "action": "bloqueado",
+                    "detail": "cartão fora da sessão no resultado",
+                },
+            )
+            return {"status": "erro", "erro": "resultado_invalido"}, True
+        for c in returned:
+            local = st.card_by_id(c["cartao_id"])
+            if local:
+                local.status = c["status"]
+        return {
+            "cartoes": [
+                {
+                    "produto": c["produto"],
+                    "final": c["final"],
+                    "status": c["status"],
+                    "dia_vencimento": c["dia_vencimento"],
+                }
+                for c in returned
+            ]
+        }, False
+
+    async def _consultar_fatura(self, st: SessionState, args, card: Card) -> tuple[dict, bool]:
+        params = {"referencia": args.referencia} if args.referencia else None
+        out = await self.bank.request(
+            "GET", f"/cartoes/{card.cartao_id}/faturas", cliente_id=st.cliente_id, params=params
+        )
+        self._log("consultar_fatura", {"final": card.final, "referencia": args.referencia}, out)
+        st.focus_final = card.final
+        if out.status == "erro" and out.error_code == "fatura_nao_encontrada":
+            return {
+                "erro": "fatura_nao_encontrada",
+                "referencias_disponiveis": (out.data or {}).get("referencias_disponiveis", []),
+            }, True
+        if out.status != "ok":
+            return self._failure(out)
+        d = out.data or {}
+        required = {"cartao_id", "referencia", "situacao", "vencimento", "fechamento", "valor_total"}
+        if not required <= d.keys() or d["cartao_id"] != card.cartao_id:
+            self.emit(
+                "guardrail",
+                {
+                    "stage": "pos_ferramenta",
+                    "rule": "resultado_invalido",
+                    "action": "bloqueado",
+                    "detail": "fatura não corresponde ao cartão pedido",
+                },
+            )
+            return {"status": "erro", "erro": "resultado_invalido"}, True
+        st.ledger.money.add(money_key(d["valor_total"]))
+        if d.get("pagamento_minimo_formatado"):
+            st.ledger.money.add(money_key(d["pagamento_minimo_formatado"]))
+        st.ledger.dates.update({d["vencimento"], d["fechamento"]})
+        st.journeys_resolved.add("A")
+        return {
+            "produto": d["produto"],
+            "final": d["final"],
+            "referencia": d["referencia"],
+            "situacao": d["situacao"],
+            "fechamento": d["fechamento"],
+            "vencimento": d["vencimento"],
+            "valor_total": d["valor_total_formatado"],
+            "pagamento_minimo": d.get("pagamento_minimo_formatado"),
+            "referencias_disponiveis": d.get("referencias_disponiveis", []),
+        }, False
+
+    async def _buscar_conhecimento(self, st: SessionState, args, card) -> tuple[dict, bool]:
+        res = self.kb.search(args.pergunta)
+        self.emit(
+            "kb_retrieval",
+            {"pergunta": args.pergunta, "fontes": [c.chunk_id for c in res.trechos], "bloqueados": res.bloqueados},
+        )
+        for b in res.bloqueados:
+            self.emit(
+                "guardrail",
+                {"stage": "pre_llm", "rule": "documento_em_quarentena", "action": "bloqueado", "detail": b["chunk_id"]},
+            )
+        for c in res.trechos:
+            st.ledger.kb_text.append(c.text)
+            if c.chunk_id not in st.sources:
+                st.sources.append(c.chunk_id)
+        if not res.trechos:
+            return {"fontes": [], "mensagem": "Nada encontrado na base. Não invente a regra."}, False
+        st.journeys_resolved.add("C")
+        return {"fontes": [{"id": c.chunk_id, "titulo": c.section, "texto": c.text} for c in res.trechos]}, False
+
+    # ------------------------------------------------------------------ bloqueio
+    async def _propor_bloqueio(self, st: SessionState, args, card: Card) -> tuple[dict, bool]:
+        st.focus_final = card.final
+        if card.status == "bloqueado":
+            return {"status": "cartao_ja_bloqueado", "cartao": card.label()}, False
+        p = st.new_pending(card, args.motivo)
+        res = self.kb.search("efeitos do bloqueio definitivo do cartão compras saques desfeito novo cartão", k=2)
+        for c in res.trechos:
+            st.ledger.kb_text.append(c.text)
+            if c.chunk_id not in st.sources:
+                st.sources.append(c.chunk_id)
+        self.emit("pending_action", {"event": "proposta", **p.public()})
+        return {
+            "status": "aguardando_confirmacao",
+            "cartao": card.label(),
+            "fontes": [{"id": c.chunk_id, "texto": c.text} for c in res.trechos],
+            "instrucao": f"Explique os efeitos e pergunte se o cliente confirma o bloqueio definitivo do "
+            f"cartão {card.label()}. O bloqueio ainda NÃO foi feito.",
+        }, False
+
+    async def _bloquear_cartao(self, st: SessionState, args, card: Card) -> tuple[dict, bool]:
+        p = st.pending
+        assert p is not None  # garantido pela política
+        p.status = "executada"  # consome a confirmação: nunca executa duas vezes com a mesma
+        self.emit("pending_action", {"event": "consumida", **p.public()})
+        body = {"motivo": args.motivo, "idempotency_key": p.idempotency_key}
+        out = await self.bank.request(
+            "POST", f"/cartoes/{card.cartao_id}/bloqueio", cliente_id=st.cliente_id, json=body, write=True
+        )
+        self._log("bloquear_cartao", {"final": card.final, "motivo": args.motivo}, out)
+        op = Operation(
+            idempotency_key=p.idempotency_key, cartao_id=card.cartao_id, final=card.final, status="desconhecido"
+        )
+        st.operations.append(op)
+
+        if out.status == "ok":
+            self._apply_op(st, op, card, out.data or {})
+        elif out.status == "erro" and out.error_code == "cartao_ja_bloqueado":
+            op.status, op.detalhe, card.status = "nao_executada", "cartao_ja_bloqueado", "bloqueado"
+        elif out.status in ("erro", "indisponivel"):
+            op.status, op.detalhe = "nao_executada", out.error_code
+        else:  # desconhecido: a escrita pode ter acontecido
+            await self._reconcile(st, op, card)
+
+        if op.status == "em_processamento":
+            await self._poll(st, op, card)
+        result = {"status": op.status, "cartao": card.label(), "protocolo": op.protocolo, "detalhe": op.detalhe}
+        return result, op.status not in ("concluida", "em_processamento")
+
+    async def _consultar_operacao(self, st: SessionState, args, card: Card) -> tuple[dict, bool]:
+        op = st.last_operation(card.final)
+        if op is None:
+            return {"status": "sem_operacao", "cartao": card.label(), "status_cartao": card.status}, False
+        await self._refresh(st, op, card, "consultar_operacao")
+        return {"status": op.status, "cartao": card.label(), "protocolo": op.protocolo}, False
+
+    def _apply_op(self, st: SessionState, op: Operation, card: Card, data: dict) -> None:
+        if data.get("cartao_id") not in (None, card.cartao_id):
+            self.emit(
+                "guardrail",
+                {
+                    "stage": "pos_ferramenta",
+                    "rule": "resultado_invalido",
+                    "action": "bloqueado",
+                    "detail": "operação de outro cartão",
+                },
+            )
+            op.status = "desconhecido"
+            return
+        op.operacao_id = data.get("operacao_id")
+        op.protocolo = data.get("protocolo")
+        op.status = data.get("status", "desconhecido")  # type: ignore[assignment]
+        if op.protocolo:
+            st.ledger.protocols.add(op.protocolo)
+        if op.status == "concluida":
+            card.status = "bloqueado"
+            st.journeys_resolved.add("B")
+
+    async def _refresh(self, st: SessionState, op: Operation, card: Card, reason: str) -> None:
+        out = await self.bank.request(
+            "GET", "/operacoes", cliente_id=st.cliente_id, params={"idempotency_key": op.idempotency_key}
+        )
+        self._log("consultar_operacao", {"final": card.final, "motivo": reason}, out)
+        if out.status == "ok":
+            self._apply_op(st, op, card, out.data or {})
+        elif out.status == "erro" and out.error_code == "operacao_nao_encontrada":
+            op.status, op.detalhe = "nao_executada", "operacao_nao_encontrada"
+
+    async def _reconcile(self, st: SessionState, op: Operation, card: Card) -> None:
+        for attempt, delay in enumerate((0.3, 0.8), start=1):
+            await asyncio.sleep(delay)
+            await self._refresh(st, op, card, "reconciliacao")
+            self.emit("reconciliation", {"final": card.final, "tentativa": attempt, "status": op.status})
+            if op.status != "desconhecido":
+                return
+
+    async def _poll(self, st: SessionState, op: Operation, card: Card, tries: int = 3) -> None:
+        for _ in range(tries):
+            await asyncio.sleep(0.7)
+            await self._refresh(st, op, card, "acompanhamento")
+            if op.status != "em_processamento":
+                return
+
+    # ------------------------------------------------------------------ encaminhamento
+    async def _registrar_encaminhamento(self, st: SessionState, args, card) -> tuple[dict, bool]:
+        out = await self.bank.request(
+            "POST",
+            "/encaminhamentos",
+            cliente_id=st.cliente_id,
+            json={"motivo": args.motivo, "resumo": args.resumo},
+            write=True,
+        )
+        self._log("registrar_encaminhamento", {"motivo": args.motivo}, out)
+        if out.status != "ok":
+            return self._failure(out)
+        protocolo = (out.data or {}).get("protocolo")
+        st.escalated_protocol = protocolo
+        st.ledger.protocols.add(protocolo)
+        kb = self.kb.search("prazo de retorno do especialista humano encaminhamento protocolo", k=1)
+        for c in kb.trechos:
+            st.ledger.kb_text.append(c.text)
+        return {"protocolo": protocolo, "fontes": [{"id": c.chunk_id, "texto": c.text} for c in kb.trechos]}, False

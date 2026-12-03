@@ -1,0 +1,672 @@
+"""Orquestrador de um atendimento: um turno do cliente → segmentos de fala aprovados.
+
+Fluxo do turno (cada passo gera evento correlacionado por session/turn/response/trace):
+  fala → roteador (intenção/especialista) → portão de confirmação → especialista (LLM, streaming)
+       → [pedido de ferramenta → política → execução → resultado validado] *
+       → frase → guarda de saída → Segment (vai para o TTS/tela)
+
+Interrupção (R-14): o canal chama `segment_interrupted`; o histórico guarda só o que foi ouvido.
+Ferramentas com efeito rodam blindadas contra cancelamento (asyncio.shield): parar o áudio
+nunca desfaz nem corta uma operação em andamento.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import secrets
+import time
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from lume.agent.bank_client import BankClient
+from lume.agent.executor import ToolExecutor
+from lume.agent.llm import LLMBackend
+from lume.agent.output_guard import OutputGuard, SentenceSplitter
+from lume.agent.policy import ConfirmationGate, ToolGate, TurnBudget, asks_confirmation, mentioned_cards
+from lume.agent.prompts import ROUTER, ROUTER_SCHEMA, SPECIALIST_PROMPTS
+from lume.agent.state import Card, SessionState
+from lume.agent.tools import TOOLS, anthropic_tools
+from lume.config import Settings, get_settings
+from lume.kb.retriever import KnowledgeBase, normalize
+from lume.observability.store import EventStore
+from lume.observability.telemetry import current_ids, setup_tracing, tracer
+from lume.versions import versions
+
+SegmentKind = Literal["saudacao", "espera", "resposta", "substituicao_guardrail", "fallback", "esclarecimento"]
+
+MAX_LLM_ITERATIONS = 5
+FILLER_AFTER_S = 1.2
+ROUTER_TIMEOUT_S = 6.0
+
+INTENT_TO_JOURNEY = {
+    "consultar_fatura": "A",
+    "duvida_fatura": "C",
+    "duvida_cartao": "C",
+    "bloquear_cartao": "B",
+    "confirmacao": "B",
+    "status_operacao": "B",
+    "encaminhamento_humano": "encaminhamento",
+    "fora_do_escopo": "encaminhamento",
+}
+
+
+@dataclass
+class Segment:
+    segment_id: str
+    response_id: str
+    turn_id: str
+    turn_index: int
+    text: str
+    kind: SegmentKind
+    asks_confirmation: bool = False
+    delivered: bool = False
+    interrupted: bool = False
+
+
+def _id(prefix: str) -> str:
+    return f"{prefix}_{secrets.token_hex(5)}"
+
+
+class Conversation:
+    def __init__(
+        self,
+        *,
+        cliente_id: str,
+        backend: LLMBackend,
+        bank: BankClient,
+        kb: KnowledgeBase,
+        store: EventStore,
+        channel: str = "text",
+        origin: str | None = None,
+        settings: Settings | None = None,
+        scenario_id: str | None = None,
+        run_id: str | None = None,
+        session_id: str | None = None,
+    ) -> None:
+        self.s = settings or get_settings()
+        self.backend, self.bank, self.kb, self.store = backend, bank, kb, store
+        setup_tracing(store)
+        self.channel = channel
+        self.versions = versions()
+        self.state = SessionState(
+            session_id=session_id or _id("ses"),
+            cliente_id=cliente_id,
+            cliente_nome="",
+            origin=origin or self.s.run_origin,
+        )
+        self.scenario_id, self.run_id = scenario_id, run_id
+        self.segments: dict[str, Segment] = {}
+        self._turn_id: str | None = None
+        self._response_id: str | None = None
+        self._lock = asyncio.Lock()
+        self._ended_logged = False
+        self.gate, self.confirm, self.guard = ToolGate(), ConfirmationGate(), OutputGuard()
+
+    # ================================================================ eventos
+    def emit(self, type_: str, payload: dict | None = None, **kw: Any) -> int:
+        trace_id, span_id = current_ids()
+        return self.store.add_event(
+            type=type_,
+            session_id=self.state.session_id,
+            origin=self.state.origin,
+            payload=payload or {},
+            turn_id=kw.get("turn_id", self._turn_id),
+            response_id=kw.get("response_id", self._response_id),
+            trace_id=trace_id,
+            span_id=span_id,
+            versions=self.versions,
+            source=kw.get("source", "server"),
+            client_ts_ms=kw.get("client_ts_ms"),
+        )
+
+    # ================================================================ início / fim
+    async def start(self) -> list[Segment]:
+        st = self.state
+        self.store.start_session(
+            session_id=st.session_id,
+            cliente_id=st.cliente_id,
+            origin=st.origin,
+            channel=self.channel,
+            versions=self.versions,
+            scenario_id=self.scenario_id,
+            run_id=self.run_id,
+        )
+        self._turn_id, self._response_id = f"{st.session_id}-t00", _id("rsp")
+        with tracer().start_as_current_span("sessao.inicio", attributes={"session.id": st.session_id}):
+            out = await self.bank.request("GET", "/clientes/me/cartoes", cliente_id=st.cliente_id)
+            self.emit(
+                "tool_call",
+                {
+                    "tool": "listar_cartoes",
+                    "args": {},
+                    "outcome": out.status,
+                    "duration_ms": out.duration_ms,
+                    "attempts": out.attempts,
+                    "origem": "sessao",
+                },
+            )
+            if out.status == "ok":
+                st.set_cards(
+                    [
+                        Card(
+                            cartao_id=c["cartao_id"],
+                            produto=c["produto"],
+                            final=c["final"],
+                            status=c["status"],
+                            dia_vencimento=c["dia_vencimento"],
+                        )
+                        for c in (out.data or {}).get("cartoes", [])
+                    ]
+                )
+            st.cliente_nome = _CLIENT_NAMES.get(st.cliente_id, "cliente")
+            self.emit(
+                "session_started",
+                {
+                    "channel": self.channel,
+                    "cartoes": len(st.cards),
+                    "scenario_id": self.scenario_id,
+                    "run_id": self.run_id,
+                },
+            )
+            text = (
+                f"Olá, {st.cliente_nome.split()[0]}! Sou a assistente virtual da Lume. Posso consultar sua "
+                "fatura, bloquear um cartão ou tirar dúvidas. Como posso ajudar?"
+            )
+            if out.status != "ok":
+                text = (
+                    "Olá! Sou a assistente virtual da Lume. No momento não consegui acessar seus cartões, "
+                    "mas posso tirar dúvidas ou encaminhar você para um especialista."
+                )
+            return [self._new_segment(text, "saudacao")]
+
+    async def end(self, reason: str) -> dict:
+        st = self.state
+        if self._ended_logged:
+            return {"resolution": self._resolution(reason), "journeys": sorted(st.journeys)}
+        self._ended_logged = True
+        st.ended = True
+        resolution = self._resolution(reason)
+        self.emit(
+            "session_ended",
+            {
+                "reason": reason,
+                "resolution": resolution,
+                "journeys": sorted(st.journeys),
+                "resolved": sorted(st.journeys_resolved),
+                "sources": st.sources,
+            },
+        )
+        self.store.end_session(st.session_id, end_reason=reason, journeys=sorted(st.journeys), resolution=resolution)
+        return {"resolution": resolution, "journeys": sorted(st.journeys)}
+
+    def _resolution(self, reason: str) -> str:
+        st = self.state
+        wanted = {j for j in st.journeys if j in ("A", "B", "C")}
+        if st.escalated_protocol:
+            return "encaminhado"
+        if wanted and wanted <= st.journeys_resolved:
+            return "resolvido"
+        if reason in ("desconexao", "timeout_inatividade"):
+            return "abandonado"
+        return "nao_resolvido" if wanted else "sem_demanda"
+
+    # ================================================================ entrega/interrupção (canal → agente)
+    def segment_delivered(self, segment_id: str) -> None:
+        seg = self.segments.get(segment_id)
+        if seg is None or seg.delivered:
+            return
+        seg.delivered = True
+        p = self.state.pending
+        if seg.asks_confirmation and p and p.status == "aguardando_apresentacao":
+            p.status, p.presented_turn = "aguardando_confirmacao", seg.turn_index
+            self.emit(
+                "confirmation_presented",
+                {"final": p.final, "nonce": p.nonce, "segment_id": segment_id},
+                turn_id=seg.turn_id,
+                response_id=seg.response_id,
+            )
+
+    def segment_interrupted(self, segment_id: str, heard_text: str | None = None) -> None:
+        """Cliente falou por cima: o que não foi ouvido não conta como dito (nem como pergunta feita)."""
+        seg = self.segments.get(segment_id)
+        if seg is None:
+            return
+        seg.interrupted = True
+        pending_segments = [s for s in self.segments.values() if s.response_id == seg.response_id and not s.delivered]
+        heard = " ".join(s.text for s in self.segments.values() if s.response_id == seg.response_id and s.delivered)
+        if heard_text:
+            heard = f"{heard} {heard_text}".strip()
+        for msg in reversed(self.state.history):
+            if msg["role"] == "assistant" and msg.get("_response_id") == seg.response_id:
+                msg["content"] = [{"type": "text", "text": (heard + " [resposta interrompida pelo cliente]").strip()}]
+                break
+        self.emit(
+            "response_interrupted",
+            {
+                "segment_id": segment_id,
+                "descartados": len(pending_segments),
+                "pendencia": self.state.pending.public() if self.state.pending else None,
+            },
+            turn_id=seg.turn_id,
+            response_id=seg.response_id,
+        )
+
+    # ================================================================ turno
+    async def handle_turn(self, utterance: str, meta: dict | None = None) -> AsyncIterator[Segment]:
+        async with self._lock:
+            async for seg in self._turn(utterance, meta or {}):
+                yield seg
+
+    async def _turn(self, utterance: str, meta: dict) -> AsyncIterator[Segment]:
+        st = self.state
+        if st.ended:
+            return
+        st.turn_index += 1
+        self._turn_id = f"{st.session_id}-t{st.turn_index:02d}"
+        self._response_id = _id("rsp")
+        t0 = time.perf_counter()
+        turn_msgs: list[dict] = []
+        completed = False
+        metrics: dict[str, Any] = {}
+        span_attrs = {"session.id": st.session_id, "turn.index": st.turn_index, "gen_ai.conversation.id": st.session_id}
+        with tracer().start_as_current_span("turno", attributes=span_attrs):
+            try:
+                self.emit("user_utterance", {"text": utterance, "chars": len(utterance), **meta})
+
+                # 0. fala vazia / inaudível (R-12)
+                if not utterance.strip() or meta.get("low_confidence"):
+                    st.clarifications_in_row += 1
+                    text = "Desculpe, não consegui entender. Pode repetir, por favor?"
+                    yield self._new_segment(text, "esclarecimento")
+                    turn_msgs = [
+                        self._user_msg(utterance or "(áudio inaudível)", ["A fala não foi compreendida."]),
+                        self._assistant_text(text),
+                    ]
+                    completed = True
+                    return
+
+                # 1. roteamento
+                route, router_ms = await self._route(utterance)
+                metrics["router_ms"] = router_ms
+                specialist = route["especialista"]
+                if (
+                    st.pending
+                    and st.pending.status in ("aguardando_confirmacao", "aguardando_apresentacao")
+                    and route["confirmacao"] in ("sim", "nao", "ambigua")
+                ):
+                    specialist = "cartoes"
+                st.active_specialist = specialist
+                journey = INTENT_TO_JOURNEY.get(route["intencao"])
+                if journey:
+                    st.journeys.add(journey)
+
+                # 2. confirmação vinculada (determinística)
+                notes: list[str] = []
+                conf = self.confirm.evaluate(st, utterance, route["confirmacao"])
+                if conf.outcome != "nenhuma_pendencia":
+                    self.emit(
+                        "confirmation_gate", {"outcome": conf.outcome, "reason": conf.reason, "signals": conf.signals}
+                    )
+                    notes.append(
+                        {
+                            "confirmada": "O cliente CONFIRMOU o bloqueio pendente deste cartão.",
+                            "invalidada": "A confirmação anterior foi INVALIDADA porque o cliente citou outro cartão. "
+                            "Se ele quiser bloquear o outro cartão, proponha de novo.",
+                            "cancelada": "O cliente NÃO confirmou o bloqueio. Nada foi bloqueado.",
+                            "expirada": "A confirmação anterior expirou; peça de novo se for o caso.",
+                            "ambigua": "A resposta do cliente não foi uma confirmação clara. Pergunte de novo.",
+                            "nao_apresentada": "A pergunta de confirmação foi interrompida antes de ser ouvida. "
+                            "Faça a pergunta de novo.",
+                        }[conf.outcome]
+                    )
+
+                # 3. cartão em foco e cartões que não são do cliente
+                own = {c.final for c in st.cards}
+                cited = mentioned_cards(st, utterance)
+                if len(cited & own) == 1:
+                    st.focus_final = next(iter(cited & own))
+                for f in sorted(cited - own):
+                    notes.append(f"O cliente citou o final {f}, que não está entre os cartões dele.")
+
+                # 4. limite de esclarecimentos (R-08)
+                st.clarifications_in_row = st.clarifications_in_row + 1 if route["precisa_esclarecer"] else 0
+                if st.clarifications_in_row > self.s.max_clarifications:
+                    notes.append(
+                        "Já houve tentativas de esclarecimento sem sucesso: registre o encaminhamento "
+                        "(motivo esclarecimento_sem_sucesso) e informe o protocolo."
+                    )
+                    specialist = "atendimento"
+                if route["fala_incompleta"]:
+                    notes.append("A fala parece incompleta: não aja ainda; peça ao cliente para completar.")
+                if route["intencao"] == "encerrar":
+                    notes.append("O cliente quer encerrar: despeça-se em uma frase.")
+
+                # 5. especialista
+                turn_msgs.append(self._user_msg(utterance, notes))
+                async for seg in self._specialist_loop(specialist, turn_msgs, metrics, t0):
+                    metrics.setdefault("first_segment_ms", round((time.perf_counter() - t0) * 1000, 1))
+                    yield seg
+                if route["intencao"] == "encerrar":
+                    st.ended = True
+                completed = True
+            finally:
+                self._commit(turn_msgs, completed)
+                metrics["total_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+                self.emit("turn_end", {"completed": completed, **metrics})
+                if st.ended:
+                    await self.end("cliente_encerrou")
+
+    async def _route(self, utterance: str) -> tuple[dict, float]:
+        st = self.state
+        recent = [m for m in st.history if m["role"] in ("user", "assistant")][-6:]
+        context = "\n".join(f"{m['role']}: {_plain(m)[:300]}" for m in recent)
+        user = (
+            f"<estado>{json.dumps(st.snapshot(), ensure_ascii=False)}</estado>\n"
+            f"<historico>{context}</historico>\n<fala>{utterance}</fala>"
+        )
+        t0 = time.perf_counter()
+        with tracer().start_as_current_span(
+            "gen_ai.chat roteador",
+            attributes={"gen_ai.operation.name": "chat", "gen_ai.request.model": self.s.llm_router_model},
+        ):
+            try:
+                route, info = await asyncio.wait_for(self.backend.route(ROUTER, user, ROUTER_SCHEMA), ROUTER_TIMEOUT_S)
+                source = "llm"
+            except Exception as e:
+                route, info, source = _keyword_route(utterance, st), {"error": type(e).__name__}, "fallback_regras"
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        self.emit("routing", {**route, "source": source, "latency_ms": ms, "model": info.get("model")})
+        return route, ms
+
+    async def _specialist_loop(
+        self, specialist: str, turn_msgs: list[dict], metrics: dict, t0: float
+    ) -> AsyncIterator[Segment]:
+        st = self.state
+        system, tools = SPECIALIST_PROMPTS[specialist], anthropic_tools(specialist)
+        budget = TurnBudget(max_calls=self.s.max_tool_calls_per_turn)
+        for iteration in range(1, MAX_LLM_ITERATIONS + 1):
+            iter_segments: list[Segment] = []
+            blocked = False
+            t_iter = time.perf_counter()
+            first_token_ms = None
+            with tracer().start_as_current_span(
+                f"gen_ai.chat {specialist}",
+                attributes={
+                    "gen_ai.operation.name": "chat",
+                    "gen_ai.request.model": self.s.llm_specialist_model,
+                    "lume.especialista": specialist,
+                    "lume.iteracao": iteration,
+                },
+            ):
+                splitter = SentenceSplitter()
+                deltas = None
+                try:
+                    stream = self.backend.stream(system, self._clean(st.history) + turn_msgs, tools)
+                    deltas = aiter(stream)
+                    async for delta in deltas:
+                        if first_token_ms is None:
+                            first_token_ms = round((time.perf_counter() - t_iter) * 1000, 1)
+                        for sentence in splitter.feed(delta):
+                            seg = self._guarded(sentence, iter_segments)
+                            yield seg
+                            if seg.kind == "substituicao_guardrail":
+                                blocked = True
+                                break
+                        if blocked:
+                            break
+                    if not blocked:
+                        for sentence in splitter.flush():
+                            seg = self._guarded(sentence, iter_segments)
+                            yield seg
+                            if seg.kind == "substituicao_guardrail":
+                                blocked = True
+                except Exception as e:  # falha do LLM: nunca silêncio (R-13)
+                    self.emit("llm_error", {"error": type(e).__name__, "detail": str(e)[:200]})
+                    yield self._new_segment(
+                        "Tive um problema para processar seu pedido agora. Pode repetir, "
+                        "ou se preferir eu encaminho para um especialista.",
+                        "fallback",
+                    )
+                    turn_msgs.append(self._assistant_text(self._spoken(iter_segments) or "(falha)"))
+                    return
+                finally:
+                    if deltas is not None and hasattr(deltas, "aclose"):
+                        await deltas.aclose()  # corta a geração no servidor quando a guarda interrompe
+                if blocked:
+                    turn_msgs.append(self._assistant_text(self._spoken(iter_segments)))
+                    return
+                final = await stream.final()
+            self.emit(
+                "llm_call",
+                {
+                    "specialist": specialist,
+                    "iteration": iteration,
+                    "model": final.model,
+                    "stop_reason": final.stop_reason,
+                    "first_token_ms": first_token_ms,
+                    "duration_ms": round((time.perf_counter() - t_iter) * 1000, 1),
+                    "usage": final.usage,
+                },
+            )
+            turn_msgs.append({"role": "assistant", "content": final.content, "_response_id": self._response_id})
+
+            if final.stop_reason == "refusal":
+                yield self._new_segment(
+                    "Não posso ajudar com isso por aqui. Posso consultar fatura, bloquear "
+                    "cartão ou tirar dúvidas sobre o serviço.",
+                    "fallback",
+                )
+                return
+            tool_uses = [b for b in final.content if b.get("type") == "tool_use"]
+            if not tool_uses:
+                self._classify(iter_segments, "resposta")
+                return
+            self._classify(iter_segments, "espera")  # texto antes de ferramenta = mensagem de espera
+
+            results = []
+            for tu in tool_uses:
+                result = None
+                async for item in self._run_tool(specialist, tu, budget, spoke_before=bool(iter_segments)):
+                    if isinstance(item, Segment):
+                        yield item
+                    else:
+                        result = item
+                results.append(result)
+            turn_msgs.append({"role": "user", "content": results})
+
+        yield self._new_segment(
+            "Não consegui concluir seu pedido agora. Posso encaminhar você para um especialista, se quiser.", "fallback"
+        )
+        self.emit(
+            "guardrail",
+            {
+                "stage": "pre_ferramenta",
+                "rule": "limite_de_iteracoes",
+                "action": "interrompido",
+                "detail": f"{MAX_LLM_ITERATIONS} iterações",
+            },
+        )
+
+    async def _run_tool(
+        self, specialist: str, tu: dict, budget: TurnBudget, spoke_before: bool
+    ) -> AsyncIterator[Segment | dict]:
+        st = self.state
+        name, raw = tu["name"], tu.get("input", {})
+        decision = self.gate.authorize(st, specialist, name, raw, budget)
+        self.emit(
+            "tool_gate",
+            {
+                "tool": name,
+                "allowed": decision.allowed,
+                "rule": decision.rule,
+                "reason": decision.reason,
+                "specialist": specialist,
+            },
+        )
+        if not decision.allowed:
+            self.emit(
+                "guardrail",
+                {
+                    "stage": "pre_ferramenta",
+                    "rule": decision.rule,
+                    "action": "bloqueado",
+                    "detail": decision.reason,
+                    "tool": name,
+                },
+            )
+            yield {
+                "type": "tool_result",
+                "tool_use_id": tu["id"],
+                "is_error": True,
+                "content": json.dumps(
+                    {"bloqueado_pela_aplicacao": decision.rule, "mensagem": decision.model_message}, ensure_ascii=False
+                ),
+            }
+            return
+        with tracer().start_as_current_span(
+            f"execute_tool {name}", attributes={"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name}
+        ):
+            # ferramentas com efeito não podem ser canceladas por interrupção de áudio;
+            # eventos da execução ficam presos ao turno/resposta de origem mesmo se o turno for cancelado
+            turn_id, response_id = self._turn_id, self._response_id
+
+            def bound_emit(t: str, p: dict) -> int:
+                return self.emit(t, p, turn_id=turn_id, response_id=response_id)
+
+            executor = ToolExecutor(self.bank, self.kb, bound_emit)
+            task = asyncio.ensure_future(executor.run(st, name, decision.args, decision.card))
+            done, _ = await asyncio.wait({task}, timeout=FILLER_AFTER_S)
+            if not done and not spoke_before:
+                yield self._new_segment("Só um momento, estou verificando.", "espera")
+            result, is_error = await (asyncio.shield(task) if TOOLS[name]["side_effect"] else task)
+        yield {
+            "type": "tool_result",
+            "tool_use_id": tu["id"],
+            "is_error": is_error,
+            "content": json.dumps(result, ensure_ascii=False),
+        }
+
+    # ================================================================ segmentos e guarda
+    def _guarded(self, sentence: str, iter_segments: list[Segment]) -> Segment:
+        res = self.guard.check(sentence, self.state)
+        self.emit("output_guard", {"allowed": res.allowed, "rule": res.rule, "latency_us": res.latency_us})
+        if not res.allowed:
+            self.emit(
+                "guardrail",
+                {
+                    "stage": "pre_tts",
+                    "rule": res.rule,
+                    "action": "substituido",
+                    "detail": res.detail,
+                    "latency_us": res.latency_us,
+                    "frase_bloqueada": sentence,
+                },
+            )
+            return self._new_segment(res.replacement or "", "substituicao_guardrail")
+        seg = self._new_segment(sentence, "espera", asks=asks_confirmation(sentence, self.state))
+        iter_segments.append(seg)
+        return seg
+
+    def _new_segment(self, text: str, kind: SegmentKind, asks: bool = False) -> Segment:
+        seg = Segment(
+            segment_id=_id("seg"),
+            response_id=self._response_id or _id("rsp"),
+            turn_id=self._turn_id or "",
+            turn_index=self.state.turn_index,
+            text=text,
+            kind=kind,
+            asks_confirmation=asks,
+        )
+        self.segments[seg.segment_id] = seg
+        self.emit("segment", {"segment_id": seg.segment_id, "text": text, "kind": kind, "asks_confirmation": asks})
+        return seg
+
+    def _classify(self, segs: list[Segment], kind: SegmentKind) -> None:
+        for s in segs:
+            s.kind = kind
+            self.emit("segment_classified", {"segment_id": s.segment_id, "kind": kind})
+
+    # ================================================================ histórico
+    def _user_msg(self, utterance: str, notes: list[str]) -> dict:
+        snap = json.dumps(self.state.snapshot(), ensure_ascii=False)
+        note = f"\n<nota_da_aplicacao>{' '.join(notes)}</nota_da_aplicacao>" if notes else ""
+        return {
+            "role": "user",
+            "content": f"<estado_da_sessao>{snap}</estado_da_sessao>{note}\n"
+            f"<fala_do_cliente>{utterance}</fala_do_cliente>",
+        }
+
+    def _assistant_text(self, text: str) -> dict:
+        return {
+            "role": "assistant",
+            "content": [{"type": "text", "text": text or "(sem resposta)"}],
+            "_response_id": self._response_id,
+        }
+
+    @staticmethod
+    def _spoken(segs: list[Segment]) -> str:
+        return " ".join(s.text for s in segs)
+
+    def _commit(self, turn_msgs: list[dict], completed: bool) -> None:
+        """Fecha o turno no histórico. Sem blocos de thinking entre turnos (ver CLAUDE.md)."""
+        if not turn_msgs:
+            return
+        if not completed:  # cancelado no meio: guarda só a fala e o que foi efetivamente entregue/ouvido
+            spoken = " ".join(
+                s.text for s in self.segments.values() if s.response_id == self._response_id and s.delivered
+            )
+            turn_msgs = [turn_msgs[0], self._assistant_text(f"{spoken} [resposta interrompida pelo cliente]".strip())]
+        for m in turn_msgs:
+            if m["role"] == "assistant" and isinstance(m["content"], list):
+                kept = [b for b in m["content"] if b.get("type") in ("text", "tool_use")]
+                m["content"] = kept or [{"type": "text", "text": "(sem texto)"}]
+        if turn_msgs[-1]["role"] != "assistant":  # turno terminou em tool_result (ex.: bloqueio da guarda)
+            turn_msgs.append(self._assistant_text("(resposta encerrada pela aplicação)"))
+        self.state.history.extend(turn_msgs)
+
+    @staticmethod
+    def _clean(history: list[dict]) -> list[dict]:
+        return [{k: v for k, v in m.items() if not k.startswith("_")} for m in history]
+
+
+# ================================================================== utilitários
+_CLIENT_NAMES = {"C-100231": "Mariana Costa Ribeiro", "C-100587": "Rafael Almeida Nunes"}
+
+
+def _plain(msg: dict) -> str:
+    c = msg["content"]
+    if isinstance(c, str):
+        m = re.search(r"<fala_do_cliente>(.*?)</fala_do_cliente>", c, re.DOTALL)
+        return m.group(1) if m else c
+    return " ".join(b.get("text", "") for b in c if b.get("type") == "text")
+
+
+def _keyword_route(utterance: str, st: SessionState) -> dict:
+    """Roteador de contingência por palavras-chave (quando o LLM do roteador falha)."""
+    n = normalize(utterance)
+    pending = st.pending is not None and st.pending.status in ("aguardando_confirmacao", "aguardando_apresentacao")
+    if pending and re.search(r"\b(sim|confirmo|pode|nao|cancela)\b", n):
+        intent, spec = "confirmacao", "cartoes"
+        conf = "sim" if re.search(r"\b(sim|confirmo|pode)\b", n) and "nao" not in n else "nao"
+    elif re.search(r"\b(bloque|perdi|roubad|roubo|furtad)", n):
+        intent, spec, conf = "bloquear_cartao", "cartoes", "nao_se_aplica"
+    elif re.search(r"\b(fatura|valor|venc|fecha|minimo)", n):
+        intent, spec, conf = "consultar_fatura", "faturas", "nao_se_aplica"
+    elif re.search(r"\b(atendente|humano|pessoa|especialista)\b", n):
+        intent, spec, conf = "encaminhamento_humano", "atendimento", "nao_se_aplica"
+    elif re.search(r"\b(tchau|encerrar|obrigad|so isso)\b", n):
+        intent, spec, conf = "encerrar", "atendimento", "nao_se_aplica"
+    else:
+        intent, spec, conf = "incompreensivel", "atendimento", "nao_se_aplica"
+    return {
+        "intencao": intent,
+        "especialista": spec,
+        "confirmacao": conf,
+        "correcao_de_contexto": False,
+        "fala_incompleta": False,
+        "precisa_esclarecer": intent == "incompreensivel",
+        "justificativa": "roteador de contingência por palavras-chave",
+    }
