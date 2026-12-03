@@ -12,7 +12,8 @@ from pathlib import Path
 
 # 1.1: a pausa no meio da frase espera a continuação enquanto o VAD indica fala (V02)
 # 1.2: latência: o especialista não anuncia antes de usar ferramenta; roteador sem raciocínio (LLM_ROUTER_EFFORT=none)
-AGENT_VERSION = "1.2.0"
+# 1.2.1: roteador: dúvida geral nunca "precisa esclarecer" (regressão do J05 achada na rodada depois-latencia)
+AGENT_VERSION = "1.2.1"
 # 1.1: alvos de tempo informativos; dimensão parcial = não observado; completude do áudio
 # 1.2: bloqueio recusado pela API não conta como cartão errado (F03); desconexão do cliente não é silêncio (F04);
 #      WER lê códigos dígito a dígito (V04); S04 sem o termo que a própria cliente diz

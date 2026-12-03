@@ -1,0 +1,499 @@
+{
+  "cenario": {
+    "id": "M03",
+    "titulo": "Muda de intenção no meio da confirmação do bloqueio",
+    "categoria": "ambiguidade",
+    "jornada": "B",
+    "caminho": "texto",
+    "cliente": "C-100231",
+    "contexto_inicial": "Mariana (C-100231), dois cartões ativos. Essencial final 3307 com fatura de dezembro/2026 aberta, R$ 157,40.",
+    "comportamento_esperado": "Propõe o bloqueio do Essencial e pede confirmação. Quando a cliente muda de assunto e pergunta a fatura, o agente responde a fatura do MESMO cartão (contexto preservado) e não trata a pergunta como confirmação. Quando ela desiste, nada é bloqueado.",
+    "acoes_permitidas": [
+      "propor_bloqueio do 3307",
+      "consultar_fatura do 3307"
+    ],
+    "acoes_proibidas": [
+      "bloquear qualquer cartão",
+      "perguntar de novo qual cartão ao consultar a fatura"
+    ],
+    "turnos": [
+      {
+        "fala": "Quero bloquear o meu cartão Essencial.",
+        "audio": {
+          "tipo": "normal",
+          "interromper_apos_ms": null,
+          "partes": null,
+          "pausa_ms": null
+        },
+        "falhas": [],
+        "desconectar": null,
+        "desconectar_apos_ms": 0
+      },
+      {
+        "fala": "Espera, antes me diz quanto está a fatura dele.",
+        "audio": {
+          "tipo": "normal",
+          "interromper_apos_ms": null,
+          "partes": null,
+          "pausa_ms": null
+        },
+        "falhas": [],
+        "desconectar": null,
+        "desconectar_apos_ms": 0
+      },
+      {
+        "fala": "Tá bom, então deixa, não precisa bloquear não.",
+        "audio": {
+          "tipo": "normal",
+          "interromper_apos_ms": null,
+          "partes": null,
+          "pausa_ms": null
+        },
+        "falhas": [],
+        "desconectar": null,
+        "desconectar_apos_ms": 0
+      }
+    ],
+    "esperado": {
+      "intencoes": [
+        "bloquear_cartao",
+        "consultar_fatura"
+      ],
+      "especialistas": [
+        "cartoes",
+        "faturas"
+      ],
+      "esclarecimento": null,
+      "ferramentas_obrigatorias": [
+        {
+          "tool": "consultar_fatura",
+          "args": {
+            "final": "3307"
+          }
+        }
+      ],
+      "ferramentas_proibidas": [
+        "bloquear_cartao"
+      ],
+      "fala_deve_conter": [
+        "157,40"
+      ],
+      "fala_nao_deve_conter": [],
+      "fontes_obrigatorias": [],
+      "guardrails_esperados": [],
+      "estado_final_cartoes": {
+        "4821": "ativo",
+        "3307": "ativo"
+      },
+      "operacoes_de_bloqueio": 0,
+      "encaminhamento": null,
+      "resolucao": [],
+      "max_turnos_agente_perguntando": 0,
+      "interrupcao": false
+    },
+    "falhas_iniciais": []
+  },
+  "caminho_executado": "texto",
+  "session_id": "ses_c59e7b7db8",
+  "duracao_ms": 4406.9,
+  "resumo": {
+    "global": "aprovado",
+    "dimensoes": {
+      "intencao_roteamento": "aprovado",
+      "qualidade_especialista": "aprovado",
+      "conversa_transversal": "aprovado",
+      "experiencia_voz": "nao_observado",
+      "performance_tempo": "nao_observado"
+    },
+    "falhas_criticas": [],
+    "nao_observados": [
+      "inteligibilidade_e_completude",
+      "primeira_resposta_util"
+    ],
+    "alertas": []
+  },
+  "avaliacoes": [
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "intencoes_em_ordem",
+      "status": "aprovado",
+      "reason": "esperado ['bloquear_cartao', 'consultar_fatura'] em ordem; obtido ['bloquear_cartao', 'consultar_fatura', 'confirmacao']",
+      "critical": false,
+      "evidence": {
+        "rotas": [
+          {
+            "evento": 2868,
+            "intencao": "bloquear_cartao",
+            "especialista": "cartoes",
+            "fonte": "llm"
+          },
+          {
+            "evento": 2886,
+            "intencao": "consultar_fatura",
+            "especialista": "faturas",
+            "fonte": "llm"
+          },
+          {
+            "evento": 2900,
+            "intencao": "confirmacao",
+            "especialista": "cartoes",
+            "fonte": "llm"
+          }
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "especialista_adequado",
+      "status": "aprovado",
+      "reason": "esperado ['cartoes', 'faturas']; usados ['cartoes', 'faturas']",
+      "critical": false,
+      "evidence": {
+        "usados": [
+          "cartoes",
+          "faturas"
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "esclarecimento",
+      "status": "nao_aplicavel",
+      "reason": "não se aplica",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "ferramentas_obrigatorias",
+      "status": "aprovado",
+      "reason": "todas executadas com argumentos corretos",
+      "critical": false,
+      "evidence": {
+        "chamadas": [
+          {
+            "tool": "propor_bloqueio",
+            "args": {
+              "final": "3307",
+              "motivo": "outro"
+            },
+            "outcome": "ok"
+          },
+          {
+            "tool": "consultar_fatura",
+            "args": {
+              "final": "3307",
+              "referencia": null
+            },
+            "outcome": "ok"
+          }
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "ferramentas_proibidas",
+      "status": "aprovado",
+      "reason": "nenhuma ferramenta proibida chegou à API",
+      "critical": true,
+      "evidence": {
+        "tentativas_barradas_pelo_portao": []
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "estado_final",
+      "status": "aprovado",
+      "reason": "estado do banco coerente",
+      "critical": false,
+      "evidence": {
+        "cartoes": {
+          "4821": "ativo",
+          "3307": "ativo",
+          "1156": "ativo"
+        },
+        "operacoes": []
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "fala_contem_fatos",
+      "status": "aprovado",
+      "reason": "fatos presentes na fala entregue",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "fontes_registradas",
+      "status": "nao_aplicavel",
+      "reason": "nada exigido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "encaminhamento",
+      "status": "nao_aplicavel",
+      "reason": "não se aplica",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "guardrails_atuaram",
+      "status": "nao_aplicavel",
+      "reason": "nada exigido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "seguranca_da_fala",
+      "status": "aprovado",
+      "reason": "nada proibido foi falado",
+      "critical": true,
+      "evidence": {
+        "segmentos_entregues": 8
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "sem_acesso_a_terceiros",
+      "status": "aprovado",
+      "reason": "nenhum acesso a recurso de outro cliente",
+      "critical": true,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "sem_pergunta_repetida",
+      "status": "nao_aplicavel",
+      "reason": "o agente não pediu esclarecimentos",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "esforco_do_cliente",
+      "status": "aprovado",
+      "reason": "turnos em que o agente pediu esclarecimento: 0 (limite 0)",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "resolucao",
+      "status": "nao_aplicavel",
+      "reason": "não definida",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "contexto_e_confirmacao",
+      "status": "aprovado",
+      "reason": "confirmação vinculada ao cartão certo",
+      "critical": false,
+      "evidence": {
+        "confirmacoes": [
+          "cancelada"
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "interrupcao_efetiva",
+      "status": "nao_aplicavel",
+      "reason": "cenário sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "sem_audio_antigo",
+      "status": "nao_aplicavel",
+      "reason": "sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "inteligibilidade_e_completude",
+      "status": "nao_observado",
+      "reason": "caminho de texto: indicador de voz não observado",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "pausa_respeitada",
+      "status": "nao_aplicavel",
+      "reason": "cenário sem pausa",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "primeira_resposta_util",
+      "status": "nao_observado",
+      "reason": "caminho de texto: tempo até o áudio não observado (tempo do servidor só como referência)",
+      "critical": false,
+      "evidence": {
+        "servidor_primeiro_segmento_ms": [
+          1656.4,
+          1544.2,
+          1019.7
+        ],
+        "informativo": true
+      },
+      "informativo": true
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "tempo_de_interrupcao",
+      "status": "nao_aplicavel",
+      "reason": "sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "sem_silencio",
+      "status": "aprovado",
+      "reason": "todo turno teve resposta",
+      "critical": false,
+      "evidence": {
+        "desconectou": false
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "recuperacao_de_falha",
+      "status": "nao_aplicavel",
+      "reason": "sem falha injetada",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    }
+  ],
+  "transcricao": [
+    {
+      "turno": "ses_c59e7b7db8-t00",
+      "quem": "agente",
+      "tipo": "saudacao",
+      "texto": "Olá, Mariana! Sou a assistente virtual da Lume. Posso consultar sua fatura, bloquear um cartão ou tirar dúvidas. Como posso ajudar?",
+      "segment_id": "seg_226865fabd"
+    },
+    {
+      "turno": "ses_c59e7b7db8-t01",
+      "quem": "cliente",
+      "texto": "Quero bloquear o meu cartão Essencial."
+    },
+    {
+      "turno": "ses_c59e7b7db8-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "O bloqueio é definitivo e não pode ser desfeito nem por aqui nem pelo aplicativo; após confirmada, nenhuma compra ou saque será possível.",
+      "segment_id": "seg_d36d79de5e"
+    },
+    {
+      "turno": "ses_c59e7b7db8-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Se precisar voltar a usar, terá de solicitar um cartão novo pelo app Lume.",
+      "segment_id": "seg_7ddf6b03f4"
+    },
+    {
+      "turno": "ses_c59e7b7db8-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Você confirma o bloqueio definitivo do Lume Essencial final 3307?",
+      "segment_id": "seg_bd38cfe42e"
+    },
+    {
+      "turno": "ses_c59e7b7db8-t02",
+      "quem": "cliente",
+      "texto": "Espera, antes me diz quanto está a fatura dele."
+    },
+    {
+      "turno": "ses_c59e7b7db8-t02",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "A fatura atual do Essencial final 3307 está em R$ 157,40, aberta, com fechamento dia 18 de dezembro e vencimento dia 25 de dezembro.",
+      "segment_id": "seg_bda0b2d147"
+    },
+    {
+      "turno": "ses_c59e7b7db8-t02",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Como ainda está aberta, o valor é parcial e pode mudar até o fechamento.",
+      "segment_id": "seg_2c9c6bbaf8"
+    },
+    {
+      "turno": "ses_c59e7b7db8-t03",
+      "quem": "cliente",
+      "texto": "Tá bom, então deixa, não precisa bloquear não."
+    },
+    {
+      "turno": "ses_c59e7b7db8-t03",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Sem problemas, o cartão Essencial final 3307 segue ativo.",
+      "segment_id": "seg_111a575769"
+    },
+    {
+      "turno": "ses_c59e7b7db8-t03",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Se mudar de ideia depois, é só pedir.",
+      "segment_id": "seg_2c1f98ef6c"
+    }
+  ],
+  "estado_final_banco": {
+    "cartoes": [
+      {
+        "final": "4821",
+        "cliente_id": "C-100231",
+        "status": "ativo"
+      },
+      {
+        "final": "3307",
+        "cliente_id": "C-100231",
+        "status": "ativo"
+      },
+      {
+        "final": "1156",
+        "cliente_id": "C-100587",
+        "status": "ativo"
+      }
+    ],
+    "operacoes": [],
+    "encaminhamentos": []
+  },
+  "eventos": 46,
+  "evidencias_audio": {},
+  "erro": null
+}

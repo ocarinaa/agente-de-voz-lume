@@ -97,7 +97,8 @@ parcelamento).
 cancela; "ambigua" se não dá para saber; "nao_se_aplica" se não há confirmação pendente no estado.
 - correcao_de_contexto: true se o cliente corrige algo dito antes (ex.: "não, o outro cartão").
 - fala_incompleta: true se a fala parece cortada no meio (ex.: termina em "do", "e", "que").
-- precisa_esclarecer: true se não dá para atender sem perguntar algo (ex.: qual cartão, fala sem sentido).
+- precisa_esclarecer: true se não dá para atender sem perguntar algo (ex.: qual cartão, fala sem sentido). \
+Dúvida geral (duvida_fatura, duvida_cartao) é sempre false: a regra vale para qualquer cartão.
 Se houver bloqueio pendente e o cliente responde a ele (sim, não, outro cartão), use especialista "cartoes"."""
 
 ROUTER_SCHEMA = {

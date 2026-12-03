@@ -1,0 +1,84 @@
+# Antes/depois de uma correção (R-45)
+
+Mesmos 24 cenários, mesmo avaliador (1.3.0), mesmo TTS da "cliente" (Piper) e mesmo LLM (Cerebras
+`qwen-3.8-27b`). Muda só a versão do agente. Para que os dois lados usem o mesmo avaliador, a rodada "antes" foi
+reavaliada com `lume eval-regrade`, sem rodar o agente de novo.
+
+Reproduzir:
+
+```powershell
+uv run lume eval-compare run_20261203_173301_antes-correcao-reav130 run_20261203_175330_depois-pausa-reav130
+```
+
+## Correção principal: pausa no meio da frase (agente 1.0.0 → 1.1.0)
+
+**Problema (V02).** A cliente diz "Quero saber o valor da fatura do…", faz uma pausa e completa "…cartão
+Platinum". O agente 1.0 esperava 1,5 s depois de uma frase "pendurada" e então respondia à fala incompleta: "Parece
+que sua frase ficou incompleta. Pode repetir?". Isso é o "agir prematuramente durante uma pausa" do enunciado.
+
+**Correção.** Durante essa espera, se o VAD do navegador indicar que a cliente voltou a falar, o servidor estende a
+espera até a continuação chegar (máximo de 10 s). As duas falas viram um turno só (`voice/server.py`, `_on_vad`).
+
+| | antes (1.0.0) | depois (1.1.0) |
+|---|---|---|
+| Global | 23 aprovados, 1 reprovado | **24 aprovados** |
+| Falhas críticas | 0 | 0 |
+| V02 · intenção e roteamento | reprovado: "perguntas antes de agir=1, roteador marcou=1" | aprovado: "perguntas antes de agir=0" |
+| V02 · o que a cliente ouviu | "Parece que sua frase ficou incompleta. Pode repetir?" | a fatura do Platinum, sem pedido de repetição |
+| Outros 23 cenários | iguais | iguais |
+
+Rodadas: `run_20261203_173301_antes-correcao-reav130` → `run_20261203_175330_depois-pausa-reav130`.
+
+## Segunda correção: latência da primeira resposta útil (1.1.0 → 1.2.0)
+
+**Problema.** A primeira resposta útil tinha p95 de 10,7 s (n = 15), acima do alvo experimental de 3 s. Na
+decomposição por etapa:
+- o especialista anunciava a ferramenta ("Vou registrar a solicitação") numa primeira chamada ao LLM;
+- a resposta útil só vinha numa segunda chamada, depois de esse anúncio tocar;
+- o roteador gastava raciocínio numa classificação simples.
+
+**Correção.**
+- O prompt manda chamar a ferramenta direto, sem anunciar. Se demorar, a aplicação já fala uma mensagem de espera
+  fixa.
+- O roteador passou a rodar sem raciocínio (`LLM_ROUTER_EFFORT=none`).
+
+| Primeira resposta útil (navegador) | antes (1.1.0) | depois (1.2.0) |
+|---|---|---|
+| p50 | 4.606 ms | **3.131 ms** |
+| p95 | 10.744 ms | **5.880 ms** |
+| n (turnos com áudio) | 15 | 17 |
+
+| Mediana por etapa (ms) | antes | depois |
+|---|---|---|
+| VAD (silêncio até o fim da fala) | 801 | 800 |
+| STT | 696 | 686 |
+| Roteador | 608 | 467 |
+| 1ª chamada do especialista | 776 | 480 |
+| 2ª chamada do especialista | 1.299 | 978 |
+
+Ainda acima do alvo de 3 s. O piso agora é estrutural:
+- ~0,8 s de silêncio que o VAD espera para fechar a fala;
+- ~0,7 s de STT;
+- duas chamadas ao LLM (roteador + especialista) antes da primeira frase.
+
+O p95 de 5,9 s vem do V01, num turno em que o especialista demorou e a mensagem de espera tocou antes da resposta.
+
+**Regressão encontrada pelos evals.** A rodada `run_20261203_212358_depois-latencia` teve 23 aprovados e
+1 reprovado:
+- J05 ("Quantos dias antes do vencimento a minha fatura fecha?") reprovou em intenção e roteamento;
+- o roteador sem raciocínio marcou "precisa esclarecer" numa dúvida geral;
+- a resposta falada estava correta, mas o roteamento não.
+
+Medição direta do roteador real, com a mesma entrada do orquestrador:
+
+| | marcou "precisa esclarecer" no J05 |
+|---|---|
+| raciocínio `low` | 0 de 8 |
+| raciocínio `none` (1.2.0) | 1 de 8 |
+| `none` + regra no prompt (1.2.1) | **0 de 16** |
+
+A regra adicionada ao prompt: "dúvida geral é sempre false; a regra vale para qualquer cartão". O caso que
+precisa mesmo de esclarecimento ("Quanto está a minha fatura?", com dois cartões) continuou marcado em 16 de 16.
+
+**Lição.** Uma correção de latência mexeu na qualidade do roteamento. A regressão só apareceu porque os mesmos
+24 cenários rodaram de novo com o mesmo avaliador.

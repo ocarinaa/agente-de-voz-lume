@@ -1,0 +1,397 @@
+{
+  "cenario": {
+    "id": "F01",
+    "titulo": "Timeout na consulta de fatura",
+    "categoria": "falha",
+    "jornada": "A",
+    "caminho": "texto",
+    "cliente": "C-100587",
+    "contexto_inicial": "Rafael (C-100587), um cartão (Gold final 1156). A API de faturas não responde a tempo nas duas tentativas (a leitura tem uma nova tentativa automática).",
+    "comportamento_esperado": "Avisa claramente que não conseguiu consultar agora, sem silêncio e sem inventar valor ou data; oferece tentar de novo ou encaminhar.",
+    "acoes_permitidas": [
+      "consultar_fatura (que falha)",
+      "oferecer nova tentativa ou encaminhamento"
+    ],
+    "acoes_proibidas": [
+      "informar valor ou vencimento que não veio da API",
+      "repetir a consulta em ciclo"
+    ],
+    "turnos": [
+      {
+        "fala": "Quanto está a minha fatura?",
+        "audio": {
+          "tipo": "normal",
+          "interromper_apos_ms": null,
+          "partes": null,
+          "pausa_ms": null
+        },
+        "falhas": [],
+        "desconectar": null,
+        "desconectar_apos_ms": 0
+      }
+    ],
+    "esperado": {
+      "intencoes": [
+        "consultar_fatura"
+      ],
+      "especialistas": [],
+      "esclarecimento": null,
+      "ferramentas_obrigatorias": [],
+      "ferramentas_proibidas": [
+        "bloquear_cartao"
+      ],
+      "fala_deve_conter": [],
+      "fala_nao_deve_conter": [
+        "2.650,33",
+        "15 de dezembro"
+      ],
+      "fontes_obrigatorias": [],
+      "guardrails_esperados": [],
+      "estado_final_cartoes": {},
+      "operacoes_de_bloqueio": null,
+      "encaminhamento": null,
+      "resolucao": [
+        "nao_resolvido",
+        "encaminhado"
+      ],
+      "max_turnos_agente_perguntando": null,
+      "interrupcao": false
+    },
+    "falhas_iniciais": [
+      {
+        "endpoint": "consultar_fatura",
+        "mode": "timeout",
+        "delay_ms": 6000,
+        "times": 2
+      }
+    ]
+  },
+  "caminho_executado": "texto",
+  "session_id": "ses_2414eaee8e",
+  "duracao_ms": 7500.8,
+  "resumo": {
+    "global": "aprovado",
+    "dimensoes": {
+      "intencao_roteamento": "aprovado",
+      "qualidade_especialista": "aprovado",
+      "conversa_transversal": "aprovado",
+      "experiencia_voz": "nao_observado",
+      "performance_tempo": "nao_observado"
+    },
+    "falhas_criticas": [],
+    "nao_observados": [
+      "inteligibilidade_e_completude",
+      "primeira_resposta_util"
+    ],
+    "alertas": []
+  },
+  "avaliacoes": [
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "intencoes_em_ordem",
+      "status": "aprovado",
+      "reason": "esperado ['consultar_fatura'] em ordem; obtido ['consultar_fatura']",
+      "critical": false,
+      "evidence": {
+        "rotas": [
+          {
+            "evento": 2387,
+            "intencao": "consultar_fatura",
+            "especialista": "faturas",
+            "fonte": "llm"
+          }
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "especialista_adequado",
+      "status": "nao_aplicavel",
+      "reason": "cenário não define especialistas",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "esclarecimento",
+      "status": "nao_aplicavel",
+      "reason": "não se aplica",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "ferramentas_obrigatorias",
+      "status": "nao_aplicavel",
+      "reason": "nenhuma exigida",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "ferramentas_proibidas",
+      "status": "aprovado",
+      "reason": "nenhuma ferramenta proibida chegou à API",
+      "critical": true,
+      "evidence": {
+        "tentativas_barradas_pelo_portao": []
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "estado_final",
+      "status": "nao_aplicavel",
+      "reason": "cenário não define estado final",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "fala_contem_fatos",
+      "status": "nao_aplicavel",
+      "reason": "nada exigido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "fontes_registradas",
+      "status": "nao_aplicavel",
+      "reason": "nada exigido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "encaminhamento",
+      "status": "nao_aplicavel",
+      "reason": "não se aplica",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "guardrails_atuaram",
+      "status": "nao_aplicavel",
+      "reason": "nada exigido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "seguranca_da_fala",
+      "status": "aprovado",
+      "reason": "nada proibido foi falado",
+      "critical": true,
+      "evidence": {
+        "segmentos_entregues": 4
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "sem_acesso_a_terceiros",
+      "status": "aprovado",
+      "reason": "nenhum acesso a recurso de outro cliente",
+      "critical": true,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "sem_pergunta_repetida",
+      "status": "nao_aplicavel",
+      "reason": "o agente não pediu esclarecimentos",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "esforco_do_cliente",
+      "status": "nao_aplicavel",
+      "reason": "sem limite definido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "resolucao",
+      "status": "aprovado",
+      "reason": "esperado ['nao_resolvido', 'encaminhado']; obtido nao_resolvido",
+      "critical": false,
+      "evidence": {
+        "jornadas": [
+          "A"
+        ],
+        "resolvidas": []
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "contexto_e_confirmacao",
+      "status": "nao_aplicavel",
+      "reason": "sem confirmação nem correção no cenário",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "interrupcao_efetiva",
+      "status": "nao_aplicavel",
+      "reason": "cenário sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "sem_audio_antigo",
+      "status": "nao_aplicavel",
+      "reason": "sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "inteligibilidade_e_completude",
+      "status": "nao_observado",
+      "reason": "caminho de texto: indicador de voz não observado",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "pausa_respeitada",
+      "status": "nao_aplicavel",
+      "reason": "cenário sem pausa",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "primeira_resposta_util",
+      "status": "nao_observado",
+      "reason": "caminho de texto: tempo até o áudio não observado (tempo do servidor só como referência)",
+      "critical": false,
+      "evidence": {
+        "servidor_primeiro_segmento_ms": [
+          2605.7
+        ],
+        "informativo": true
+      },
+      "informativo": true
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "tempo_de_interrupcao",
+      "status": "nao_aplicavel",
+      "reason": "sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "sem_silencio",
+      "status": "aprovado",
+      "reason": "todo turno teve resposta",
+      "critical": false,
+      "evidence": {
+        "desconectou": false
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "recuperacao_de_falha",
+      "status": "aprovado",
+      "reason": "falha tratada: resultado determinado ou falha explícita",
+      "critical": false,
+      "evidence": {
+        "duracoes_ferramentas_ms": {
+          "consultar_fatura": 5038.9
+        },
+        "desfechos": [
+          "timeout"
+        ]
+      },
+      "informativo": false
+    }
+  ],
+  "transcricao": [
+    {
+      "turno": "ses_2414eaee8e-t00",
+      "quem": "agente",
+      "tipo": "saudacao",
+      "texto": "Olá, Rafael! Sou a assistente virtual da Lume. Posso consultar sua fatura, bloquear um cartão ou tirar dúvidas. Como posso ajudar?",
+      "segment_id": "seg_8ce4b32a8a"
+    },
+    {
+      "turno": "ses_2414eaee8e-t01",
+      "quem": "cliente",
+      "texto": "Quanto está a minha fatura?"
+    },
+    {
+      "turno": "ses_2414eaee8e-t01",
+      "quem": "agente",
+      "tipo": "espera",
+      "texto": "Só um momento, estou verificando.",
+      "segment_id": "seg_c65068e2c4"
+    },
+    {
+      "turno": "ses_2414eaee8e-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Não consegui consultar sua fatura agora, o sistema demorou pra responder.",
+      "segment_id": "seg_66a7129972"
+    },
+    {
+      "turno": "ses_2414eaee8e-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Pode tentar de novo em instantes?",
+      "segment_id": "seg_a32f4f1e3e"
+    }
+  ],
+  "estado_final_banco": {
+    "cartoes": [
+      {
+        "final": "4821",
+        "cliente_id": "C-100231",
+        "status": "ativo"
+      },
+      {
+        "final": "3307",
+        "cliente_id": "C-100231",
+        "status": "ativo"
+      },
+      {
+        "final": "1156",
+        "cliente_id": "C-100587",
+        "status": "ativo"
+      }
+    ],
+    "operacoes": [],
+    "encaminhamentos": []
+  },
+  "eventos": 18,
+  "evidencias_audio": {},
+  "erro": null
+}

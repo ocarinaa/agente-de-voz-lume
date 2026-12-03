@@ -114,7 +114,9 @@ na Cerebras.
 - **WER:** usa o mesmo STT do agente. Um erro sistemático do STT aparece dos dois lados e pode passar.
 - **Fim de turno:** depende do VAD + heurística de frase pendurada (sem modelo semântico de fim de turno).
   O VAD espera cerca de 0,8 s de silêncio, e esse tempo entra na latência medida.
-- **Latência:** é dominada pelo roteador e pelas iterações do LLM. Ver [antes_depois.md](antes_depois.md).
+- **Latência:** depois da correção, a primeira resposta útil tem p50 de 3,1 s e p95 de 5,9 s (n = 17), ainda acima
+  do alvo. O piso é estrutural: ~0,8 s de VAD, ~0,7 s de STT e duas chamadas ao LLM antes da primeira frase. Ver
+  [antes_depois.md](antes_depois.md).
 - **Amostra:** 10 cenários de áudio dão n pequeno; os percentis servem para investigar, não para benchmark.
 - **Escala:** um processo e SQLite atendem o protótipo local, não produção. A identidade é simulada pela escolha
   na tela inicial.
