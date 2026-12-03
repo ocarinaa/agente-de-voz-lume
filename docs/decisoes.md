@@ -7,9 +7,9 @@
 
 | Peça | Escolha | Por quê |
 |---|---|---|
-| STT | faster-whisper `large-v3-turbo` local (GPU) | ~0,6 s por fala, sem custo por uso |
+| STT | ElevenLabs Scribe v3, com faster-whisper `large-v3-turbo` local (GPU) de reserva | o Whisper ecoava o prompt em falas curtas ("confirmo" → "Lume, Lume."); o Scribe acerta em ~0,55 s; se ele falhar, o Whisper transcreve a mesma fala |
 | LLM | Cerebras `qwen-3.8-27b` pelo SDK `openai`; Claude e OpenAI configuráveis | inferência muito rápida; roteador com JSON estrito; ferramentas com `strict: true` |
-| TTS | ElevenLabs Flash v2.5 (streaming), Piper local como fallback | baixa latência; o fallback evita silêncio quando o provedor falha |
+| TTS | ElevenLabs `eleven_v4_turbo` (streaming, `previous_text` entre frases), Piper local como fallback | o mais expressivo em tempo real (1º áudio p50 344 ms); o fallback evita silêncio quando o provedor falha |
 | Turnos | Silero VAD no navegador | o barge-in é decidido e medido **no cliente**, como pede o enunciado |
 | Loop de ferramentas | escrito por nós | cada chamada passa pelos portões da aplicação |
 | Dados | SQLite (eventos, revisões, banco simulado) e BM25 com id de fonte | simples de explicar; nada de infraestrutura que não pontua |
@@ -112,7 +112,11 @@ na Cerebras.
 
 - **Voz da "cliente" nos evals:** é sintética (Piper) e limpa. Sotaque, ruído e microfone real só são cobertos
   na revisão humana.
-- **WER:** usa o mesmo STT do agente. Um erro sistemático do STT aparece dos dois lados e pode passar.
+- **WER:** o avaliador re-transcreve o áudio do agente com o Whisper local, não com o Scribe do produto: os evals
+  continuam comparáveis entre rodadas, e um erro sistemático de um STT não se anula no outro.
+- **Retenção do áudio no provedor:** a retenção zero do Scribe (`enable_logging=false`) é só do plano Enterprise.
+  A fala do cliente segue a retenção padrão da ElevenLabs; senha e código ditos são mascarados no texto e o
+  áudio dessa fala não é guardado localmente.
 - **Fim de turno:** depende do VAD + heurística de frase pendurada (sem modelo semântico de fim de turno).
   O VAD espera cerca de 0,8 s de silêncio, e esse tempo entra na latência medida.
 - **Latência:** depois da correção, a primeira resposta útil tem p50 de 3,1 s e p95 de 5,9 s (n = 17), ainda acima

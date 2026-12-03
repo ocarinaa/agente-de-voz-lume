@@ -210,7 +210,8 @@ class ElevenLabsSTT:
             resp = self._client.post(
                 ELEVENLABS_STT_URL,
                 headers={"xi-api-key": self.settings.elevenlabs_api_key.get_secret_value()},
-                params={"enable_logging": "false"},  # o provedor não guarda o áudio do cliente
+                # enable_logging=false (retenção zero) só existe no plano Enterprise: o áudio segue a política
+                # de retenção padrão da ElevenLabs (limitação declarada em docs/decisoes.md)
                 data=data,
                 files={"file": ("fala.pcm", pcm16, "application/octet-stream")},
             )
