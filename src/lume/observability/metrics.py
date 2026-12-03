@@ -36,6 +36,9 @@ from typing import Any
 from lume.observability.store import EventStore
 
 USEFUL_KINDS = {"resposta", "esclarecimento", "fallback", "substituicao_guardrail"}
+# portão de confirmação barrando um "sim" (cartão trocado, pergunta não ouvida, resposta ambígua, fora do prazo);
+# "confirmada" e "cancelada" são decisões da cliente, não intervenções
+CONFIRMATION_INTERVENTIONS = {"invalidada", "expirada", "ambigua", "nao_apresentada"}
 TOOL_GROUP = {
     "ok": "sucesso",
     "erro": "erro",
@@ -206,6 +209,8 @@ def _indicators(sessions: list[dict], events: dict[str, list[dict]]) -> dict:
                 tools[p["tool"]][TOOL_GROUP.get(p.get("outcome"), "erro")].append(p["duration_ms"])
             elif e["type"] == "guardrail":
                 guardrails[f"{p.get('stage')}:{p.get('rule')}"] += 1
+            elif e["type"] == "confirmation_gate" and p.get("outcome") in CONFIRMATION_INTERVENTIONS:
+                guardrails[f"pre_ferramenta:confirmacao_{p['outcome']}"] += 1
         efforts.append(effort(evs))
         resolution[s["resolution"] if s.get("ended_at") else "em_andamento"] += 1
 

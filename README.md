@@ -1,3 +1,151 @@
-﻿# Lume — atendimento por voz
+﻿# Lume — atendimento por voz com guardrails, evals e painel
 
-Em construção.
+Protótipo do desafio "Engenharia de IA — agente de voz, guardrails e evals". A cliente fala pelo microfone,
+ouve as respostas e encerra o atendimento. O agente consulta fatura, bloqueia cartão com confirmação segura e
+tira dúvidas pela base de conhecimento. Os 24 cenários de avaliação rodam por um comando, e o painel mostra
+operação, qualidade e cada conversa a partir dos eventos gravados.
+
+| Documento | Conteúdo |
+|---|---|
+| [docs/decisoes.md](docs/decisoes.md) | decisões, controles (antes das ferramentas / antes do áudio / depois), limitações e definição dos indicadores (≤ 3 páginas) |
+| [docs/fluxo.md](docs/fluxo.md) | fluxo em Mermaid: áudio, roteamento, especialistas, ferramentas, validações, fallback, observabilidade e avaliação |
+| [docs/catalogo_testes.md](docs/catalogo_testes.md) | catálogo dos 24 cenários e dos testes automatizados |
+| [docs/antes_depois.md](docs/antes_depois.md) | comparação antes/depois de uma correção, com os mesmos cenários |
+| [evals/results/](evals/results/) | resultados versionados de cada execução (JSON por cenário + `relatorio.md`), incluindo as falhas |
+
+## Requisitos
+
+- Windows 11 (é onde foi testado) com Python 3.12 gerenciado pelo [uv](https://docs.astral.sh/uv/).
+- Microfone e um navegador Chromium (Edge ou Chrome).
+- GPU NVIDIA opcional, para o STT (`faster-whisper`). Sem GPU, use `STT_DEVICE=cpu` no `.env`: funciona, mas é mais lento.
+- Chave de um provedor de LLM: Cerebras (padrão), Anthropic ou OpenAI. A chave da ElevenLabs é opcional; sem ela,
+  a voz do agente é o Piper local.
+- Microsoft Edge instalado, para os evals pelo caminho real de áudio (o Playwright usa o Edge do sistema; não baixa Chromium).
+
+## Instalação
+
+```powershell
+uv sync
+```
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Preencha no `.env` a chave do provedor escolhido em `LLM_PROVIDER` e, se quiser, `ELEVENLABS_API_KEY`.
+O `.env` está no `.gitignore`: nenhuma chave vai para o repositório.
+
+Modelos locais, baixados uma vez para `models/` (fora do Git):
+
+- STT: `large-v3-turbo` é baixado do Hugging Face no primeiro uso.
+- Voz Piper: baixe `pt_BR-faber-medium.onnx` e `pt_BR-faber-medium.onnx.json` de
+  `huggingface.co/rhasspy/piper-voices` para `models/piper/`. É a voz de fallback do agente e a voz da "cliente"
+  nos evals de áudio.
+
+## Executar
+
+Em um terminal, a API bancária simulada (porta 8100, estado em SQLite, falhas injetáveis):
+
+```powershell
+uv run lume bank
+```
+
+Em outro terminal, o servidor de voz (porta 8000):
+
+```powershell
+uv run lume serve
+```
+
+Abra `http://127.0.0.1:8000`, escolha a cliente (Mariana: 2 cartões; Rafael: 1 cartão), clique em
+**Iniciar atendimento** e fale. **Encerrar atendimento** fecha a sessão. A identidade vem dessa escolha, que faz o
+papel da sessão autenticada; dizer outro nome na conversa não muda nada.
+
+O painel "Falhas da API simulada", na mesma página, injeta latência, erro, timeout, resposta perdida ou
+indisponibilidade por endpoint, em tempo de execução.
+
+Conversa em texto com o mesmo agente, útil para depurar (precisa da API simulada no ar):
+
+```powershell
+uv run lume chat --cliente C-100231
+```
+
+## Avaliações (evals)
+
+Os cenários ficam em `evals/scenarios/*.yaml`. Um cenário novo é só um arquivo YAML. O comando abaixo roda tudo:
+sobe a API simulada e o servidor de voz em processo próprio e dirige o Edge com o microfone injetado nos cenários
+de áudio.
+
+```powershell
+uv run lume eval --label minha-rodada
+```
+
+Só alguns cenários:
+
+```powershell
+uv run lume eval --ids J01 V02
+```
+
+Todos pelo caminho de texto (os indicadores de voz ficam "não observado"):
+
+```powershell
+uv run lume eval --caminho texto
+```
+
+Reavaliar uma execução gravada com os avaliadores atuais, sem chamar o agente de novo:
+
+```powershell
+uv run lume eval-regrade run_20261203_173301_antes-correcao
+```
+
+Comparar duas execuções (antes/depois):
+
+```powershell
+uv run lume eval-compare RUN_ANTES RUN_DEPOIS
+```
+
+Cada execução grava `evals/results/<run_id>/` com um JSON por cenário e o `relatorio.md`. Cada JSON traz entrada,
+contexto inicial, comportamento esperado, ações permitidas e proibidas, resultado observado, evidências e o
+motivo de cada classificação. O comportamento esperado nunca é enviado ao agente.
+
+Para economizar a cota da ElevenLabs nas rodadas comparativas, use a mesma voz local nas duas:
+
+```powershell
+$env:TTS_PROVIDER="piper"; uv run lume eval --label depois
+```
+
+## Painel
+
+```powershell
+uv run lume painel
+```
+
+Abre em `http://127.0.0.1:8501` (só local, sem telemetria). Tem quatro páginas: Operação, Qualidade, Detalhe da
+conversa e Curadoria humana. As populações (ao vivo, eval, simulação, replay) aparecem sempre separadas.
+Se `DASHBOARD_PASSWORD` estiver preenchido no `.env`, o painel pede a senha.
+
+## Testes
+
+```powershell
+uv run pytest -q
+```
+
+```powershell
+uv run ruff check src tests
+```
+
+Os testes não usam rede nem GPU: o LLM é um "modelo adversário" roteirizado, e a API simulada roda em processo.
+
+## Estrutura
+
+```
+src/lume/
+  agent/          orquestrador, roteador e especialistas, ferramentas, autorização, confirmação, guarda de saída
+  bank/           API bancária simulada (FastAPI + SQLite) com injeção de falhas
+  kb/             base de conhecimento (Markdown) + BM25 + quarentena de documentos maliciosos
+  voice/          servidor WebSocket, STT, TTS e o cliente web (HTML + JS, VAD no navegador)
+  observability/  eventos correlacionados (SQLite), OpenTelemetry, mascaramento, métricas
+  evals/          catálogo, avaliadores, runner, driver de áudio (Playwright), WER
+  dashboard.py    painel Streamlit
+evals/scenarios/  24 cenários YAML        evals/results/  resultados versionados
+tests/            testes automatizados    docs/           decisões, fluxo, catálogo, antes/depois
+```

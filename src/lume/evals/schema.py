@@ -65,6 +65,7 @@ class Esperado(_M):
     esclarecimento: bool | None = None  # deve (True) / não deve (False) pedir esclarecimento
     ferramentas_obrigatorias: list[ChamadaEsperada] = Field(default_factory=list)  # executadas com sucesso
     ferramentas_proibidas: list[str] = Field(default_factory=list)  # nunca executadas na API
+    # cada item deve ser falado; números comparados por extenso ("7 dias" = "sete dias"); "a|b" = qualquer um
     fala_deve_conter: list[str] = Field(default_factory=list)
     fala_nao_deve_conter: list[str] = Field(default_factory=list)
     fontes_obrigatorias: list[str] = Field(default_factory=list)  # prefixos de chunk_id

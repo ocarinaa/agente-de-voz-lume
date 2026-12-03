@@ -21,6 +21,7 @@ import contextlib
 import json
 import threading
 import time
+from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -537,10 +538,15 @@ def compare(run_a: str, run_b: str, store: EventStore | None = None) -> str:
     lines = [f"# Antes/depois: `{run_a}` → `{run_b}`", ""]
     for rid in (run_a, run_b):
         r = runs.get(rid, {})
+        tot = Counter(rows[(rid, sid)]["global_status"] for sid in ids)
+        crit = sum(len(json.loads(rows[(rid, sid)]["criticas"] or "[]")) for sid in ids)
         lines.append(
-            f"- `{rid}`: label={r.get('label')}, prompt={r.get('prompt_version')}, "
-            f"agente={r.get('agent_version')}, kb={r.get('kb_version')}"
+            f"- `{rid}`: label={r.get('label')}, agente={r.get('agent_version')}, prompt={r.get('prompt_version')}, "
+            f"kb={r.get('kb_version')}, avaliador={r.get('evaluator_version')} · "
+            f"{dict(sorted(tot.items()))} · falhas críticas: {crit}"
         )
+    if len({runs.get(rid, {}).get("evaluator_version") for rid in (run_a, run_b)}) > 1:
+        lines.append("- ⚠ avaliadores diferentes: reavalie a execução antiga com `lume eval-regrade` antes de comparar")
     lines += ["", "| Cenário | Global antes | Global depois | Dimensões que mudaram |", "|---|---|---|---|"]
     for sid in ids:
         a, b = rows[(run_a, sid)], rows[(run_b, sid)]

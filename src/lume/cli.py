@@ -7,6 +7,7 @@ uv run lume eval [--ids ...]     roda os cenários de avaliação e gera o relat
 uv run lume eval-compare A B     compara duas execuções (antes/depois de uma correção)
 uv run lume eval-regrade RUN     reavalia uma execução gravada com os avaliadores atuais (sem chamar o agente)
 uv run lume painel               painel (Streamlit) sobre os eventos persistidos
+uv run lume catalogo             gera docs/catalogo_testes.md (cenários YAML + testes automatizados)
 """
 
 from __future__ import annotations
@@ -101,6 +102,12 @@ def _painel(_args: argparse.Namespace) -> None:
     subprocess.run([sys.executable, "-m", "streamlit", "run", str(app), "--server.headless", "true"], check=False)
 
 
+def _catalogo(_args: argparse.Namespace) -> None:
+    from lume.evals.catalog import write_catalog
+
+    print(f"Catálogo gerado: {write_catalog()}")
+
+
 def _eval_compare(args: argparse.Namespace) -> None:
     from lume.evals.runner import write_comparison
 
@@ -134,6 +141,9 @@ def main() -> None:
     er.add_argument("--label")
     er.set_defaults(fn=_eval_regrade)
     sub.add_parser("painel", help="painel de operação, qualidade, detalhe e curadoria").set_defaults(fn=_painel)
+    sub.add_parser("catalogo", help="gera docs/catalogo_testes.md a partir dos cenários e testes").set_defaults(
+        fn=_catalogo
+    )
     args = p.parse_args()
     args.fn(args)
 

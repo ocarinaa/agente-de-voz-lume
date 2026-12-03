@@ -9,6 +9,7 @@ As origens (ao vivo, replay, simulação, eval) aparecem sempre separadas. A rev
 
 from __future__ import annotations
 
+import hmac
 import json
 from datetime import UTC, date, datetime, timedelta
 
@@ -52,6 +53,25 @@ def fmt_ms(v: float | None) -> str:
 def origin_label(o: str) -> str:
     return ORIGENS.get(o, o)
 
+
+def require_password() -> None:
+    """Proteção do painel (R-21): com DASHBOARD_PASSWORD no .env, nada é mostrado antes da senha.
+    O painel já escuta só em 127.0.0.1; a senha cobre quem tem acesso à máquina."""
+    expected = get_settings().dashboard_password
+    if not expected or st.session_state.get("autenticado"):
+        return
+    st.title("Lume · painel")
+    with st.form("login"):
+        typed = st.text_input("Senha do painel", type="password")
+        if st.form_submit_button("Entrar"):
+            if hmac.compare_digest(typed.encode(), expected.encode()):
+                st.session_state["autenticado"] = True
+                st.rerun()
+            st.error("Senha incorreta.")
+    st.stop()
+
+
+require_password()
 
 # ===================================================================== navegação e filtros
 st.sidebar.title("Lume · painel")

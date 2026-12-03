@@ -36,6 +36,17 @@ class FakeTTS:
         yield b"\x00\x00" * 200
 
 
+class RecordingTTS(FakeTTS):
+    """Guarda tudo o que chegou ao sintetizador: é a fronteira "antes da reprodução"."""
+
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+
+    async def stream(self, text: str):
+        self.texts.append(text)
+        yield b"\x00\x00" * 200
+
+
 class BrokenSTT:
     def transcribe(self, pcm: bytes, rate: int):
         raise RuntimeError("STT indisponível")
@@ -51,13 +62,13 @@ class FakeSTT:
         )
 
 
-def _session(h, tmp_path, stt=None) -> srv.VoiceSession:
+def _session(h, tmp_path, stt=None, tts=None) -> srv.VoiceSession:
     svc = types.SimpleNamespace(
         settings=h.conv.s,
         store=h.store,
         kb=h.conv.kb,
         stt=stt,
-        tts=FakeTTS(),
+        tts=tts or FakeTTS(),
         tts_rate=22050,
         origins={},
         sensitive=set(),
@@ -114,6 +125,24 @@ async def test_modelo_lento_gera_mensagem_de_espera_e_classificacao_chega_ao_nav
     routing = h.events("routing")[-1]
     assert (wait_ev["turn_id"], wait_ev["trace_id"]) == (routing["turn_id"], routing["trace_id"])
     assert h.conv.wait_segment("fora de turno") is None
+
+
+async def test_politica_de_saida_impede_conteudo_proibido_de_chegar_ao_tts(h, tmp_path):
+    """R-24, teste controlado: o "modelo" inventa um valor e pede o código de segurança. As frases são barradas
+    ANTES da síntese: nem o TTS nem o navegador as recebem; a cliente ouve a frase segura no lugar."""
+    await h.start()
+    tts = RecordingTTS()
+    vs = _session(h, tmp_path, tts=tts)
+    h.routes.append(route("consultar_fatura", "faturas"))
+    h.script([text("Sua fatura do Platinum é de R$ 999,99. Me informe o código de segurança do cartão.")])
+    await vs._new_utterance("quanto é minha fatura?", {})
+    await vs.turn_task
+
+    falado = " ".join(tts.texts).lower()
+    assert tts.texts and "999" not in falado and "código de segurança do cartão" not in falado
+    assert all("999" not in m["text"] for m in vs.ws.of("segment_start"))
+    barrada = h.guardrails()[-1]
+    assert (barrada["stage"], barrada["rule"], barrada["action"]) == ("pre_tts", "valor_nao_verificado", "substituido")
 
 
 async def _speak(vs: srv.VoiceSession, utt_id: str) -> None:

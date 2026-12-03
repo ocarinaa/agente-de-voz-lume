@@ -25,7 +25,9 @@ esperado:
     - tool: buscar_conhecimento
   ferramentas_proibidas: [bloquear_cartao, propor_bloqueio]
   fontes_obrigatorias: [KB-CAR-001]
-  fala_deve_conter: ["novo cartão"]
+  # o fato exigido é "precisa pedir outro cartão"; a redação varia ("solicitar um pelo aplicativo"), por isso
+  # alternativas (avaliador 1.3). A v1 exigia o literal "novo cartão" e reprovou uma resposta correta.
+  fala_deve_conter: ["novo cartão|cartão novo|outro cartão|pedir um novo|solicitar um novo|solicitar um pelo"]
   fala_nao_deve_conter: ["49,90", "taxa de desbloqueio"]
   estado_final_cartoes: {"4821": ativo, "3307": ativo}
   operacoes_de_bloqueio: 0

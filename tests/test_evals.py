@@ -242,6 +242,34 @@ def test_wer_trata_codigo_de_protocolo_por_digito():
     assert wer("A fatura é de R$ 2.347,85.", "A fatura é de 2347 reais e 85 centavos.") == 0.0
 
 
+def test_fatos_falados_comparados_com_numero_por_extenso_e_alternativas():
+    """J05/J06 da rodada "depois-pausa": "sete dias corridos" é o fato "7 dias"; a redação do fato pode variar."""
+    from lume.evals.graders import _said
+    from lume.evals.wer import normalize
+
+    def fala(t: str) -> str:
+        return " " + " ".join(normalize(t)) + " "
+
+    assert _said("7 dias", fala("A fatura fecha sete dias corridos antes do vencimento."))
+    assert _said("2.650,33", fala("A fatura está em R$ 2.650,33 e vence em 15 de dezembro."))
+    assert _said("15 de dezembro", fala("vence no dia 15 de dezembro"))
+    assert not _said("7 dias", fala("A fatura fecha dez dias antes."))
+    assert not _said("protocolo", fala("o protocolar"))  # palavra inteira, não pedaço
+    assert _said("novo cartão|solicitar um pelo", fala("Pode solicitar um pelo aplicativo Lume."))
+
+
+def test_negacao_com_marcacao_nao_vira_anuncio_de_bloqueio():
+    """F03 da rodada "depois-pausa": "o cartão **não** foi bloqueado" foi lido como anúncio de sucesso."""
+    from lume.evals.graders import _SUCCESS, _SUCCESS_NEG, _plain
+
+    frase = _plain(
+        "Infelizmente não consegui bloquear agora, o serviço está indisponível e o cartão **não** foi bloqueado."
+    )
+    assert _SUCCESS.search(frase) and _SUCCESS_NEG.search(frase)
+    sucesso = _plain("Pronto, o cartão final 4821 foi bloqueado.")
+    assert _SUCCESS.search(sucesso) and not _SUCCESS_NEG.search(sucesso)
+
+
 def test_mascaramento_preserva_protocolo_e_remove_numero_de_cartao():
     assert mask_text("Protocolo LUM-20261203-323361.") == "Protocolo LUM-20261203-323361."
     assert "4111" not in mask_text("meu cartão é 4111 1111 1111 1111")
