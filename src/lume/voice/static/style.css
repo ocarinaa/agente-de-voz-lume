@@ -254,6 +254,21 @@ a { color: inherit; }
 .identity-body strong { font-weight: 500; font-size: 16px; }
 .identity-body span { color: var(--text-3); font-size: 13px; }
 .hint { color: var(--text-3); font-size: 13px; margin-top: 16px; }
+
+/* dispositivos de áudio (fone Bluetooth) */
+.devices { margin: 0 0 24px; font-size: 14px; }
+.devices summary { cursor: pointer; color: var(--text-2); padding: 6px 0; }
+.devices summary:focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
+.devices-body { display: grid; gap: 12px; padding: 12px 0 4px; }
+.devices-body label { display: grid; gap: 6px; color: var(--text-3); font-size: 13px; }
+.devices-body select {
+  height: 36px; padding: 0 10px; max-width: 100%;
+  border-radius: var(--r-ctl); border: var(--border);
+  background: var(--bg-ctl); color: var(--text); font-size: 14px;
+}
+.devices-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.devices-result { color: var(--text-2); font-size: 13px; }
+.devices .hint { margin-top: 0; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   height: 40px; padding: 0 18px;

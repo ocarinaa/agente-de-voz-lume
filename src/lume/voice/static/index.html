@@ -102,6 +102,19 @@
               <span class="identity-body"><strong>Rafael Almeida Nunes</strong><span>1 cartão · C-100587</span></span>
             </label>
           </fieldset>
+          <details id="devices" class="devices">
+            <summary>Áudio: microfone e saída</summary>
+            <div class="devices-body">
+              <label>Microfone <select id="micSelect"><option value="">Padrão do sistema</option></select></label>
+              <label id="outLabel">Saída (onde a Lume fala) <select id="outSelect"><option value="">Automática: o mesmo aparelho do microfone</option></select></label>
+              <div class="devices-actions">
+                <button id="testSoundBtn" type="button" class="btn">Testar microfone e som</button>
+                <span id="testSoundResult" class="devices-result" role="status"></span>
+              </div>
+              <p class="hint">Fone Bluetooth: ao abrir o microfone do fone, o Windows troca o fone para o modo viva-voz.
+                Na saída automática a Lume passa a falar por esse modo do mesmo fone.</p>
+            </div>
+          </details>
           <button id="startBtn" type="button" class="btn btn-primary">Iniciar atendimento</button>
           <p class="hint">O navegador vai pedir acesso ao microfone. Com fones de ouvido a conversa fica mais fluida.</p>
         </section>

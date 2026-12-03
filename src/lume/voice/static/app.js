@@ -887,11 +887,13 @@ async function startSession(clienteId, origin = DEFAULT_ORIGIN) {
   try {
     S.micStream = TEST_MIC
       ? S.testDest.stream
-      : await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-        });
+      : await openMic();
     S.analyserIn = makeAnalyser();
     S.ctx.createMediaStreamSource(S.micStream).connect(S.analyserIn); // passivo: não vai para o alto-falante
+    if (!TEST_MIC) {
+      await bindSessionOutput("inicio");
+      setTimeout(() => bindSessionOutput("reconferencia"), SINK_RECHECK_MS);
+    }
     S.vad = await createVad();
     await S.vad.start();
     logEvent("local", "vad_ready", { model: VAD_MODEL });
@@ -1441,6 +1443,178 @@ function initOrb() {
   }
 }
 
+// =====================================================================================
+// 10b. Dispositivos de áudio. Fone Bluetooth no Windows: abrir o microfone do fone troca o
+// fone para o perfil viva-voz (HFP), que é OUTRA saída; a saída estéreo (A2DP) fica muda.
+// Por isso a voz da Lume vai para a saída do MESMO aparelho do microfone (groupId) e a escolha
+// é refeita quando o Windows troca os dispositivos (devicechange). Não vale no ?testmic=1.
+// =====================================================================================
+const DEVICE_KEYS = { mic: "lume.micDeviceId", out: "lume.outDeviceId" };
+const SINK_SUPPORTED = typeof AudioContext !== "undefined" && "setSinkId" in AudioContext.prototype;
+const PSEUDO_DEVICES = new Set(["default", "communications"]);
+const SINK_RECHECK_MS = 1500; // o Windows leva ~1 s para expor a saída viva-voz depois que o microfone abre
+
+function savedDevice(kind) {
+  try {
+    return localStorage.getItem(DEVICE_KEYS[kind]) || "";
+  } catch {
+    return "";
+  }
+}
+
+function saveDevice(kind, id) {
+  try {
+    if (id) localStorage.setItem(DEVICE_KEYS[kind], id);
+    else localStorage.removeItem(DEVICE_KEYS[kind]);
+  } catch {
+    /* sem localStorage: vale só nesta página */
+  }
+}
+
+/** Abre o microfone escolhido (ou o padrão). Se o escolhido sumiu, volta para o padrão. */
+async function openMic() {
+  const constraints = () => {
+    const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
+    const id = savedDevice("mic");
+    if (id) audio.deviceId = { exact: id };
+    return { audio };
+  };
+  try {
+    return await navigator.mediaDevices.getUserMedia(constraints());
+  } catch (err) {
+    if (err?.name !== "OverconstrainedError" || !savedDevice("mic")) throw err;
+    saveDevice("mic", "");
+    return navigator.mediaDevices.getUserMedia(constraints());
+  }
+}
+
+/** Saída da voz: a escolhida; senão a do mesmo aparelho do microfone, preferindo o modo viva-voz. */
+async function resolveSink(stream) {
+  const outs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audiooutput");
+  const chosen = savedDevice("out");
+  if (chosen && outs.some((d) => d.deviceId === chosen)) return { id: chosen, how: "escolhida" };
+  const group = stream?.getAudioTracks()[0]?.getSettings().groupId;
+  const same = group ? outs.filter((d) => d.groupId === group) : [];
+  const real = same.filter((d) => !PSEUDO_DEVICES.has(d.deviceId));
+  const pick =
+    real.find((d) => /hands-?free|viva-voz|m[aã]os livres/i.test(d.label)) ||
+    same.find((d) => d.deviceId === "communications") ||
+    real.find((d) => !/st[eé]reo/i.test(d.label)) ||
+    real[0];
+  if (pick) return { id: pick.deviceId, how: "mesmo_aparelho_do_microfone", label: pick.label };
+  return { id: "", how: "padrao_do_sistema" };
+}
+
+/** Aponta a saída do AudioContext. Reaplicar com outro id reabre a saída no dispositivo atual. */
+async function applySink(ctx, stream) {
+  if (!SINK_SUPPORTED || !ctx || ctx.state === "closed") return null;
+  try {
+    const sink = await resolveSink(stream);
+    let target = sink.id;
+    // Saída padrão: alterna "" ↔ "default" para forçar a reabertura no dispositivo padrão de agora.
+    if (target === "" && ctx.sinkId === "") target = "default";
+    else if (target === "default" && ctx.sinkId === "default") target = "";
+    if (target !== ctx.sinkId) await ctx.setSinkId(target);
+    return sink;
+  } catch (err) {
+    console.warn("[lume] Não foi possível trocar a saída de áudio:", err);
+    return { how: "falhou" };
+  }
+}
+
+async function bindSessionOutput(reason) {
+  if (TEST_MIC || !S.ctx || !S.micStream) return;
+  const sink = await applySink(S.ctx, S.micStream);
+  if (sink) logEvent("local", "audio_output", { motivo: reason, escolha: sink.how }); // sem nome do aparelho
+}
+
+/** Preenche os seletores. Sem permissão do microfone o navegador não informa os nomes. */
+async function refreshDeviceLists() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const fill = (select, kind, first) => {
+    const keep = savedDevice(kind === "audioinput" ? "mic" : "out");
+    select.replaceChildren(new Option(first, ""));
+    let n = 0;
+    for (const d of devices) {
+      if (d.kind !== kind || PSEUDO_DEVICES.has(d.deviceId) || !d.deviceId) continue;
+      n += 1;
+      select.add(new Option(d.label || `${kind === "audioinput" ? "Microfone" : "Saída"} ${n}`, d.deviceId));
+    }
+    select.value = [...select.options].some((o) => o.value === keep) ? keep : "";
+  };
+  fill($("micSelect"), "audioinput", "Padrão do sistema");
+  fill($("outSelect"), "audiooutput", "Automática: o mesmo aparelho do microfone");
+}
+
+/** Reproduz as condições do atendimento: abre o microfone, escolhe a saída e toca um aviso curto. */
+async function testSound() {
+  const btn = $("testSoundBtn");
+  const out = $("testSoundResult");
+  btn.disabled = true;
+  out.textContent = "Abrindo o microfone…";
+  let stream = null;
+  let ctx = null;
+  try {
+    ctx = new AudioContext({ latencyHint: "interactive" });
+    await ctx.resume();
+    stream = await openMic();
+    await applySink(ctx, stream);
+    await new Promise((r) => setTimeout(r, SINK_RECHECK_MS));
+    const sink = await applySink(ctx, stream);
+    const t0 = ctx.currentTime + 0.05;
+    for (const [i, freq] of [660, 880].entries()) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0, t0 + i * 0.3);
+      gain.gain.linearRampToValueAtTime(0.25, t0 + i * 0.3 + 0.02);
+      gain.gain.linearRampToValueAtTime(0, t0 + i * 0.3 + 0.28);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t0 + i * 0.3);
+      osc.stop(t0 + i * 0.3 + 0.3);
+    }
+    await new Promise((r) => setTimeout(r, 750));
+    const onde = !SINK_SUPPORTED
+      ? "pela saída padrão (este navegador não permite escolher a saída)"
+      : sink?.label
+        ? `por: ${sink.label}`
+        : sink?.how === "escolhida"
+          ? "pela saída escolhida"
+          : "pela saída padrão do sistema";
+    out.textContent = `Tocou ${onde}. Ouviu dois bipes?`;
+  } catch (err) {
+    out.textContent = friendlyStartError(err);
+  } finally {
+    stream?.getTracks().forEach((t) => t.stop());
+    ctx?.close().catch(() => {});
+    btn.disabled = false;
+    refreshDeviceLists().catch(() => {});
+  }
+}
+
+let deviceChangeTimer = null;
+function onDeviceChange() {
+  clearTimeout(deviceChangeTimer);
+  deviceChangeTimer = setTimeout(() => {
+    refreshDeviceLists().catch(() => {});
+    if (S.phase === "starting" || S.phase === "active") bindSessionOutput("devicechange");
+  }, 300);
+}
+
+function initDevices() {
+  if (TEST_MIC || !navigator.mediaDevices?.enumerateDevices) {
+    $("devices").hidden = true;
+    return;
+  }
+  $("outLabel").hidden = !SINK_SUPPORTED;
+  $("micSelect").addEventListener("change", (ev) => saveDevice("mic", ev.target.value));
+  $("outSelect").addEventListener("change", (ev) => saveDevice("out", ev.target.value));
+  $("testSoundBtn").addEventListener("click", testSound);
+  navigator.mediaDevices.addEventListener("devicechange", onDeviceChange);
+  refreshDeviceLists().catch(() => {});
+}
+
 function initUi() {
   $("testmicBadge").hidden = !TEST_MIC;
   $("startBtn").addEventListener("click", startFromUi);
@@ -1452,6 +1626,7 @@ function initUi() {
     ev.preventDefault();
     if (sendText($("textInput").value)) $("textInput").value = "";
   });
+  initDevices();
   initProfileMenu();
   initFaultDrawer();
   initFaultPanel();

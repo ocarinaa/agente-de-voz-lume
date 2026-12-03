@@ -29,6 +29,9 @@ uniform float uHigh;      // agudos: variação de luminosidade
 uniform float uIntensity; // brilho do estado
 uniform float uDeform;    // deformação em repouso (fração do raio)
 uniform float uThink;     // pulsação de processamento (0..1)
+uniform float uRipple;    // amplitude das ondulações da voz (fração do raio)
+uniform float uLobes;     // número de lóbulos ao redor do anel (segue a entonação; fracionário = transição)
+uniform float uRipT;      // fase acumulada das ondulações (rad)
 out vec4 fragColor;
 
 float hash(vec2 p) {
@@ -69,8 +72,12 @@ float ribbon(vec2 p, float seed, float baseR, float t) {
   float n1 = ringNoise(a, 0.9, t, seed);           // forma do anel (ondulação larga)
   float n2 = ringNoise(a, 1.5, t * 1.2, seed + 3.1); // torção
   float breath = 0.025 * sin(t * 1.14 + seed);
-  float R = baseR * (1.0 + breath + 0.06 * uBass + 0.03 * uEnergy)
-          + baseR * (uDeform + 0.10 * uMid + 0.04 * uThink) * (n1 - 0.5) * 2.0;
+  // ondulação da voz: lóbulos inteiros (anel sem emenda), misturando os dois vizinhos quando o tom muda
+  float lo = floor(uLobes);
+  float ripple = mix(sin(a * lo + uRipT + seed), sin(a * (lo + 1.0) - uRipT * 0.8 + seed), fract(uLobes));
+  float R = baseR * (1.0 + breath + 0.10 * uBass + 0.05 * uEnergy)
+          + baseR * (uDeform + 0.16 * uMid + 0.04 * uThink) * (n1 - 0.5) * 2.0
+          + baseR * uRipple * ripple;
   float twist = 2.0 * a + 3.0 * (n2 - 0.5) + t * 0.5 + seed * 2.0;
   float face = abs(cos(twist));                    // 1: fita de frente (larga); 0: de lado (fina)
   float wn = 0.06 + 0.22 * face;
@@ -131,9 +138,14 @@ export function createOrb(host, canvas, { bars = [], analyserFor }) {
   let slowFrames = 0;
   let minFrameMs = 0; // limite de FPS (renderizador por software)
   const cur = { ...STATES.idle };
-  const env = { energy: 0, bass: 0, mid: 0, high: 0 };
+  const env = { energy: 0, bass: 0, mid: 0, high: 0, pitch: 0.5 };
   let freq = null;
   let wave = null;
+  // nível de referência por fonte (voz da Lume x microfone chegam com níveis bem diferentes): pico que decai
+  const peak = { agent: 0.08, user: 0.03 };
+  let lobes = 4; // lóbulos atuais (seguem o tom com suavização)
+  let ripT = 0; // fase acumulada das ondulações
+  let ripple = 0;
 
   const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "low-power" });
   let prog = null;
@@ -152,7 +164,8 @@ export function createOrb(host, canvas, { bars = [], analyserFor }) {
       const loc = gl.getAttribLocation(prog, "aPos");
       gl.enableVertexAttribArray(loc);
       gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-      for (const n of ["uRes", "uTime", "uRot", "uEnergy", "uBass", "uMid", "uHigh", "uIntensity", "uDeform", "uThink"]) {
+      const names = ["uRes", "uTime", "uRot", "uEnergy", "uBass", "uMid", "uHigh", "uIntensity", "uDeform", "uThink"];
+      for (const n of [...names, "uRipple", "uLobes", "uRipT"]) {
         uni[n] = gl.getUniformLocation(prog, n);
       }
       const info = gl.getExtension("WEBGL_debug_renderer_info");
@@ -185,7 +198,8 @@ export function createOrb(host, canvas, { bars = [], analyserFor }) {
   /** Bandas e RMS do analisador do estado atual; sem fonte, tudo volta ao repouso. */
   function readAudio(dt) {
     const an = analyserFor(status);
-    let target = { energy: 0, bass: 0, mid: 0, high: 0 };
+    const who = status === "speaking" ? "agent" : "user";
+    let target = { energy: 0, bass: 0, mid: 0, high: 0, pitch: env.pitch };
     if (an) {
       if (!freq || freq.length !== an.frequencyBinCount) {
         freq = new Uint8Array(an.frequencyBinCount);
@@ -204,11 +218,27 @@ export function createOrb(host, canvas, { bars = [], analyserFor }) {
       };
       let sq = 0;
       for (let i = 0; i < wave.length; i++) sq += wave[i] * wave[i];
+      const rms = Math.sqrt(sq / wave.length);
+      // normalização adaptativa: o pico decai devagar (~3 s), então voz baixa e alta ocupam a faixa toda
+      peak[who] = Math.max(rms, peak[who] * Math.exp(-dt / 3), who === "agent" ? 0.04 : 0.012);
+      const level = Math.min(1, rms / peak[who]);
+      // tom (entonação): centroide espectral entre 120 Hz e 4 kHz, em escala log, 0 = grave, 1 = agudo
+      let num = 0;
+      let den = 0;
+      const lo = Math.max(1, Math.floor(120 / hz));
+      const hi = Math.min(freq.length - 1, Math.ceil(4000 / hz));
+      for (let i = lo; i <= hi; i++) {
+        num += freq[i] * i * hz;
+        den += freq[i];
+      }
+      const voiced = level > 0.15 && den > 0;
+      const pitch = voiced ? Math.min(1, Math.max(0, Math.log(num / den / 300) / Math.log(2500 / 300))) : env.pitch;
       target = {
-        energy: Math.min(1, Math.sqrt(sq / wave.length) * 5),
+        energy: voiced ? level : level * 0.5,
         bass: band(60, 250),
         mid: band(250, 2000),
         high: band(2000, 6000),
+        pitch,
       };
     }
     for (const k of Object.keys(env)) {
@@ -240,6 +270,14 @@ export function createOrb(host, canvas, { bars = [], analyserFor }) {
       rot += dt * cur.spin;
     }
     const pulse = cur.think * (0.5 + 0.5 * Math.sin(clock * 4.0));
+    // Lume falando: 3–7 lóbulos largos que seguem o tom. Cliente falando: 10–16 lóbulos finos e rápidos
+    // (o anel "vibra" com a voz dele, sinal de que está ouvindo).
+    const user = status === "listening";
+    const wantLobes = user ? 10 + 6 * env.pitch : 3 + 4 * env.pitch;
+    const wantRipple = still ? 0 : status === "speaking" ? 0.09 * env.energy : user ? 0.05 * env.energy : 0;
+    lobes += (wantLobes - lobes) * (1 - Math.exp(-dt / 0.25));
+    ripple += (wantRipple - ripple) * (1 - Math.exp(-dt / (wantRipple > ripple ? 0.05 : 0.2)));
+    if (!still) ripT += dt * (user ? 9 : 2.2) * (0.4 + env.energy);
     renderBars(still);
     if (!prog) return;
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -251,9 +289,12 @@ export function createOrb(host, canvas, { bars = [], analyserFor }) {
     gl.uniform1f(uni.uBass, still ? 0 : env.bass);
     gl.uniform1f(uni.uMid, still ? 0 : env.mid);
     gl.uniform1f(uni.uHigh, env.high);
-    gl.uniform1f(uni.uIntensity, cur.intensity * (1 + 0.25 * env.energy));
+    gl.uniform1f(uni.uIntensity, cur.intensity * (1 + 0.45 * env.energy));
     gl.uniform1f(uni.uDeform, cur.deform);
     gl.uniform1f(uni.uThink, still ? 0 : pulse);
+    gl.uniform1f(uni.uRipple, ripple);
+    gl.uniform1f(uni.uLobes, lobes);
+    gl.uniform1f(uni.uRipT, ripT);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
