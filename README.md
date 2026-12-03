@@ -19,7 +19,9 @@ operação, qualidade e cada conversa a partir dos eventos gravados.
 - Microfone e um navegador Chromium (Edge ou Chrome).
 - GPU NVIDIA opcional, para o STT (`faster-whisper`). Sem GPU, use `STT_DEVICE=cpu` no `.env`: funciona, mas é mais lento.
 - Chave de um provedor de LLM: Cerebras (padrão), Anthropic ou OpenAI. A chave da ElevenLabs é opcional; sem ela,
-  a voz do agente é o Piper local.
+  a voz do agente é o Piper local e o STT é o Whisper local.
+- Com a ElevenLabs, a chave precisa das permissões **Text to Speech** (voz `eleven_v4_turbo`) e **Speech to Text**
+  (STT Scribe). Sem a segunda, o STT cai no Whisper local na primeira fala e segue assim até reiniciar.
 - Microsoft Edge instalado, para os evals pelo caminho real de áudio (o Playwright usa o Edge do sistema; não baixa Chromium).
 
 ## Instalação

@@ -164,3 +164,109 @@ class SpeechToText:
             latency_ms=(time.perf_counter() - t0) * 1000,
             device=self.device,
         )
+
+
+# --------------------------------------------------------------------------- ElevenLabs Scribe
+
+ELEVENLABS_STT_URL = "https://api.elevenlabs.io/v1/speech-to-text"
+# Termos do domínio que o Scribe deve favorecer (substitui o initial_prompt do Whisper, que alucinava
+# "Lume, Lume." em falas curtas). Sem palavras de confirmação: o STT nunca pode "ouvir" um sim.
+KEYTERMS = ("Lume", "Platinum", "Essencial", "fatura", "bloqueio")
+PERMANENT_HTTP = {401, 402, 403, 404, 422}
+
+
+class STTError(Exception):
+    def __init__(self, message: str, permanent: bool = False):
+        super().__init__(message)
+        self.permanent = permanent
+
+
+class ElevenLabsSTT:
+    """Scribe (lote): envia a fala inteira em PCM16 16 kHz e recebe o texto com logprob por palavra."""
+
+    device = "elevenlabs"
+
+    def __init__(self, settings: Settings, timeout_s: float = 4.0):
+        import httpx
+
+        self.settings = settings
+        self.model = settings.elevenlabs_stt_model
+        self._client = httpx.Client(timeout=httpx.Timeout(timeout_s, connect=2.0))
+
+    def transcribe(self, pcm16: bytes, sample_rate: int = STT_SAMPLE_RATE) -> Transcription:
+        import httpx
+
+        t0 = time.perf_counter()
+        audio_ms = len(pcm16) // 2 / sample_rate * 1000
+        pcm16 = resample_pcm16(pcm16, sample_rate, STT_SAMPLE_RATE)
+        data = {
+            "model_id": self.model,
+            "language_code": self.settings.stt_language,
+            "tag_audio_events": "false",
+            "file_format": "pcm_s16le_16",
+            "keyterms": list(KEYTERMS),
+        }
+        try:
+            resp = self._client.post(
+                ELEVENLABS_STT_URL,
+                headers={"xi-api-key": self.settings.elevenlabs_api_key.get_secret_value()},
+                params={"enable_logging": "false"},  # o provedor não guarda o áudio do cliente
+                data=data,
+                files={"file": ("fala.pcm", pcm16, "application/octet-stream")},
+            )
+        except httpx.HTTPError as exc:
+            raise STTError(f"ElevenLabs STT {type(exc).__name__}") from exc
+        if resp.status_code != 200:
+            raise STTError(
+                f"ElevenLabs STT HTTP {resp.status_code}: {resp.text[:200]}",
+                permanent=resp.status_code in PERMANENT_HTTP,
+            )
+        body = resp.json()
+        words = [w for w in body.get("words", []) if w.get("type") == "word"]
+        logprobs = [w["logprob"] for w in words if w.get("logprob") is not None]
+        return Transcription(
+            text=(body.get("text") or "").strip(),
+            avg_logprob=float(np.mean(logprobs)) if logprobs else (0.0 if words else float("-inf")),
+            no_speech_prob=0.0 if words else 1.0,
+            audio_ms=audio_ms,
+            latency_ms=(time.perf_counter() - t0) * 1000,
+            device=f"elevenlabs:{self.model}",
+        )
+
+
+class FallbackSTT:
+    """Scribe primeiro; se falhar, o Whisper local transcreve a mesma fala (o cliente nunca fica sem resposta).
+
+    Erro permanente (ex.: chave sem a permissão speech_to_text) desliga o Scribe até reiniciar.
+    """
+
+    def __init__(self, primary: ElevenLabsSTT, fallback: SpeechToText):
+        self.primary, self.fallback = primary, fallback
+        self.primary_disabled: str | None = None
+        self.last_error: str | None = None
+
+    @property
+    def device(self) -> str:
+        return self.fallback.device if self.primary_disabled else self.primary.device
+
+    def transcribe(self, pcm16: bytes, sample_rate: int = STT_SAMPLE_RATE) -> Transcription:
+        self.last_error = None
+        if not self.primary_disabled:
+            try:
+                return self.primary.transcribe(pcm16, sample_rate)
+            except STTError as exc:
+                self.last_error = str(exc)[:200]
+                if exc.permanent:
+                    self.primary_disabled = self.last_error
+                    log.error("STT ElevenLabs desativado até reiniciar: %s", self.last_error)
+                else:
+                    log.warning("STT ElevenLabs falhou (%s); usando Whisper", self.last_error)
+        return self.fallback.transcribe(pcm16, sample_rate)
+
+
+def build_stt(settings: Settings) -> SpeechToText | FallbackSTT:
+    """Whisper local sempre carregado (fallback e caminho sem chave); Scribe na frente se configurado."""
+    whisper = SpeechToText(settings)
+    if settings.stt_provider == "elevenlabs" and settings.elevenlabs_api_key:
+        return FallbackSTT(ElevenLabsSTT(settings), whisper)
+    return whisper

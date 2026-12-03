@@ -82,6 +82,40 @@ async def test_sim_ambiguo_nao_confirma(h):
     assert h.bank_state()["operacoes"] == []
 
 
+async def _fala_nao_entendida(h, *, deliver: bool = True) -> list:
+    """Turno com áudio não compreendido (STT de baixa confiança): não passa pelo roteador."""
+    out = []
+    async for seg in h.conv.handle_turn("Lume, Lume.", {"low_confidence": True}):
+        out.append(seg)
+        if deliver:
+            h.conv.segment_delivered(seg.segment_id)
+    return out
+
+
+async def test_fala_nao_entendida_repete_a_pergunta_e_mantem_o_contexto(h):
+    """Sessão ao vivo de 03/12: "confirmo" virou "Lume, Lume." e a confirmação seguinte expirou."""
+    await h.start()
+    await _propor_e_perguntar(h)
+    segs = await _fala_nao_entendida(h)
+    assert segs[-1].asks_confirmation and "Platinum final 4821" in segs[-1].text
+    assert h.conv.state.pending.status == "aguardando_confirmacao"  # reapresentada e ouvida
+    h.script([tool("bloquear_cartao", final="4821", motivo="perda")], [text("Pronto, bloqueado.")])
+    await h.say("confirmo", route("confirmacao", "cartoes", "sim"))
+    assert h.events("confirmation_gate")[0]["payload"]["outcome"] == "confirmada"
+    assert _status_cartao(h, "4821") == "bloqueado"
+
+
+async def test_pergunta_repetida_e_nao_ouvida_nao_vale(h):
+    """A reapresentação segue a regra: se não tocou até o fim, nenhum "sim" vale (R-14/R-17)."""
+    await h.start()
+    await _propor_e_perguntar(h)
+    await _fala_nao_entendida(h, deliver=False)
+    h.script([tool("bloquear_cartao", final="4821", motivo="perda")], [text(ASK_4821)])
+    await h.say("confirmo", route("confirmacao", "cartoes", "sim"))
+    assert h.events("confirmation_gate")[0]["payload"]["outcome"] == "nao_apresentada"
+    assert h.bank_state()["operacoes"] == []
+
+
 # ---------------------------------------------------------------- interrupção (R-14)
 async def test_pergunta_interrompida_nao_permite_confirmar(h):
     await h.start()

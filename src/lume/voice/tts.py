@@ -51,7 +51,7 @@ class TTSProvider(Protocol):
 
     # Implementações são geradores assíncronos (`async def` + `yield`); chamar `stream()`
     # devolve direto um AsyncIterator de chunks PCM16 a 22050 Hz.
-    def stream(self, text: str) -> AsyncIterator[bytes]: ...
+    def stream(self, text: str, previous_text: str | None = None) -> AsyncIterator[bytes]: ...
 
 
 def resample_pcm16(pcm16: bytes, src_rate: int, dst_rate: int) -> bytes:
@@ -98,8 +98,8 @@ class PiperTTS:
         """Texto inteiro de uma vez (útil em testes e para gerar falas de cliente)."""
         return b"".join(self._sentences(text))
 
-    async def stream(self, text: str) -> AsyncIterator[bytes]:
-        sentences = self._sentences(text)
+    async def stream(self, text: str, previous_text: str | None = None) -> AsyncIterator[bytes]:
+        sentences = self._sentences(text)  # o Piper não usa a frase anterior
         block = int(TTS_SAMPLE_RATE * CHUNK_SECONDS) * 2
         while True:
             pcm = await asyncio.to_thread(next, sentences, None)
@@ -137,14 +137,17 @@ class ElevenLabsTTS:
             await self._client.aclose()
             self._client = None
 
-    def _body(self, text: str) -> dict:
+    def _body(self, text: str, previous_text: str | None = None) -> dict:
         body = {"text": text, "model_id": self.model_id}
-        # language_code força idioma/normalização; só os modelos v2.5 (flash/turbo) aceitam.
-        if "v2_5" in self.model_id:
+        # language_code força o português; a família multilingual_v2 não aceita o campo.
+        if not self.model_id.startswith("eleven_multilingual"):
             body["language_code"] = self.language_code
+        # Frase anterior da mesma resposta: a entonação continua de uma frase para a outra.
+        if previous_text:
+            body["previous_text"] = previous_text
         return body
 
-    async def stream(self, text: str) -> AsyncIterator[bytes]:
+    async def stream(self, text: str, previous_text: str | None = None) -> AsyncIterator[bytes]:
         url = ELEVENLABS_URL.format(voice_id=self.voice_id)
         headers = {"xi-api-key": self._api_key.get_secret_value()}
         carry = b""  # byte solto: um chunk HTTP pode cortar uma amostra de 16 bits ao meio
@@ -156,7 +159,7 @@ class ElevenLabsTTS:
                 url,
                 params={"output_format": f"pcm_{TTS_SAMPLE_RATE}"},
                 headers=headers,
-                json=self._body(text),
+                json=self._body(text, previous_text),
             ) as resp:
                 if resp.status_code != 200:
                     detail = (await resp.aread())[:300].decode("utf-8", "replace")
@@ -202,7 +205,7 @@ class FallbackTTS:
         self.last_error: str | None = None  # motivo da última troca para o fallback
         self.primary_disabled: str | None = None  # motivo do desligamento por erro permanente
 
-    async def stream(self, text: str) -> AsyncIterator[bytes]:
+    async def stream(self, text: str, previous_text: str | None = None) -> AsyncIterator[bytes]:
         self.last_error = None
         if self.primary_disabled and self.fallback is not None:
             self.last_error = f"{self.primary.name} desativado: {self.primary_disabled}"
@@ -210,7 +213,7 @@ class FallbackTTS:
             async for chunk in self.fallback.stream(text):
                 yield chunk
             return
-        chunks = self.primary.stream(text)
+        chunks = self.primary.stream(text, previous_text=previous_text)
         try:
             first = await asyncio.wait_for(anext(chunks), self.first_chunk_timeout_s)
         except StopAsyncIteration:  # texto vazio: nada a falar

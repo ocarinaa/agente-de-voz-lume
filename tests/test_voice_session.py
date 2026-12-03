@@ -32,7 +32,7 @@ class FakeWS:
 class FakeTTS:
     name = "fake"
 
-    async def stream(self, text: str):
+    async def stream(self, text: str, previous_text: str | None = None):
         yield b"\x00\x00" * 200
 
 
@@ -42,7 +42,7 @@ class RecordingTTS(FakeTTS):
     def __init__(self) -> None:
         self.texts: list[str] = []
 
-    async def stream(self, text: str):
+    async def stream(self, text: str, previous_text: str | None = None):
         self.texts.append(text)
         yield b"\x00\x00" * 200
 

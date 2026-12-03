@@ -58,11 +58,14 @@ class Settings(BaseSettings):
     # TTS
     tts_provider: Literal["elevenlabs", "piper"] = "elevenlabs"
     tts_fallback_provider: Literal["elevenlabs", "piper", "none"] = "piper"
-    elevenlabs_model: str = "eleven_flash_v2_5"
+    elevenlabs_model: str = "eleven_v4_turbo"  # o mais expressivo em tempo real (mediana 344 ms no 1º áudio)
     elevenlabs_voice_id: str = ""
     piper_voice: str = "pt_BR-faber-medium"
 
     # STT
+    # STT: Scribe (ElevenLabs) com o Whisper local de reserva; "whisper" usa só o local.
+    stt_provider: Literal["elevenlabs", "whisper"] = "elevenlabs"
+    elevenlabs_stt_model: str = "scribe_v3"
     stt_model: str = "large-v3-turbo"
     stt_device: Literal["cuda", "cpu"] = "cuda"
     stt_compute_type: str = "int8_float16"

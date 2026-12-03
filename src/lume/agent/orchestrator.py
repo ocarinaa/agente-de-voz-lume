@@ -307,7 +307,19 @@ class Conversation:
                 if not utterance.strip() or meta.get("low_confidence"):
                     st.clarifications_in_row += 1
                     text = "Desculpe, não consegui entender. Pode repetir, por favor?"
-                    yield self._new_segment(text, "esclarecimento")
+                    p = st.pending
+                    card = st.card_by_id(p.cartao_id) if p else None
+                    if card and p.status in ("aguardando_confirmacao", "aguardando_apresentacao"):
+                        # Não perde o contexto: repete a pergunta da pendência. Ela só vale de novo quando
+                        # for ouvida até o fim (segment_delivered), e o "sim" tem de vir no turno seguinte (R-17).
+                        p.status, p.presented_turn = "aguardando_apresentacao", None
+                        self.emit("pending_action", {"event": "reapresentada", **p.public()})
+                        yield self._new_segment("Desculpe, não consegui entender.", "esclarecimento")
+                        text = f"Você confirma o bloqueio definitivo do cartão {card.label()}?"
+                        yield self._new_segment(text, "esclarecimento", asks=True)
+                        text = f"Desculpe, não consegui entender. {text}"
+                    else:
+                        yield self._new_segment(text, "esclarecimento")
                     turn_msgs = [
                         self._user_msg(utterance or "(áudio inaudível)", ["A fala não foi compreendida."]),
                         self._assistant_text(text),

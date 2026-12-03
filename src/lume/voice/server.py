@@ -73,10 +73,10 @@ class Services:
         self.sensitive: set[str] = set()  # sessões em que o cliente disse um segredo: a gravação não é guardada
 
     async def load(self) -> None:
-        from lume.voice.stt import SpeechToText
+        from lume.voice.stt import build_stt
         from lume.voice.tts import TTS_SAMPLE_RATE, build_tts
 
-        self.stt = await asyncio.to_thread(SpeechToText, self.settings)
+        self.stt = await asyncio.to_thread(build_stt, self.settings)
         self.tts = await build_tts(self.settings)
         self.tts_rate = TTS_SAMPLE_RATE
 
@@ -193,6 +193,7 @@ class VoiceSession:
         self.audio_dir.mkdir(parents=True, exist_ok=True)
         self.seq = 0
         self.seg_by_id: dict[str, Segment] = {}
+        self.last_spoken: dict[str, str] = {}  # response_id -> última frase falada (previous_text da ElevenLabs)
         self.turn_task: asyncio.Task | None = None
         self.hold_task: asyncio.Task | None = None
         self.client_speaking = False  # VAD do navegador: fala começou e o áudio dela ainda não chegou
@@ -327,7 +328,13 @@ class VoiceSession:
         }
         self.conv.emit(
             "stt",
-            meta | {"text": text, "device": tr.device, "audio_descartado": sensitive},
+            meta
+            | {
+                "text": text,
+                "device": tr.device,  # provedor efetivo: elevenlabs:scribe_v3 ou cuda/cpu (Whisper)
+                "stt_fallback": getattr(self.svc.stt, "last_error", None),
+                "audio_descartado": sensitive,
+            },
             turn_id=self.conv.next_turn_id(),
             response_id=None,
         )
@@ -463,8 +470,10 @@ class VoiceSession:
         first_ms, pcm, error = None, bytearray(), None
         header = struct.pack("<I", seq)
         falado = para_fala(seg.text)  # só pronúncia; o texto já foi aprovado pela política de saída
+        anterior = self.last_spoken.get(seg.response_id)  # continuidade da entonação dentro da resposta
+        self.last_spoken = {seg.response_id: falado}
         try:
-            async for chunk in self.svc.tts.stream(falado):
+            async for chunk in self.svc.tts.stream(falado, previous_text=anterior):
                 if first_ms is None:
                     first_ms = round((time.perf_counter() - t0) * 1000, 1)
                 pcm += chunk

@@ -95,7 +95,7 @@ class FakeTTS:
         self.name, self.chunks, self.fail_at, self.delay_s = name, chunks, fail_at, delay_s
         self.permanent, self.calls = permanent, 0
 
-    async def stream(self, text: str) -> AsyncIterator[bytes]:
+    async def stream(self, text: str, previous_text: str | None = None) -> AsyncIterator[bytes]:
         self.calls += 1
         await asyncio.sleep(self.delay_s)
         for i, chunk in enumerate(self.chunks):
