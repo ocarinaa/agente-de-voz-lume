@@ -5,6 +5,7 @@
     uv run lume eval --caminho texto         força o caminho de texto (indicadores de voz ficam "nao_observado")
     uv run lume eval --label antes-correcao  rótulo para a comparação antes/depois
     uv run lume eval-compare RUN_A RUN_B     compara duas execuções cenário a cenário (R-45)
+    uv run lume eval-regrade RUN_ID          reavalia uma execução gravada com os avaliadores atuais
 
 Isolamento (R-29): o agente recebe só a identidade da sessão e as falas do cliente. O bloco `esperado`
 do cenário é lido apenas pelos avaliadores, depois que a conversa terminou.
@@ -29,6 +30,8 @@ import httpx
 from lume.config import ROOT, Settings, get_settings
 from lume.evals.graders import Grade, Run, grade
 from lume.evals.schema import DIMENSOES, Cenario, load_scenarios
+from lume.evals.wer import wer
+from lume.observability.metrics import dist, turn_latencies
 from lume.observability.store import EventStore, utcnow
 from lume.versions import EVALUATOR_VERSION, versions
 
@@ -186,7 +189,8 @@ def _bank_summary(bank: dict) -> dict:
             for o in bank.get("operacoes", [])
         ],
         "encaminhamentos": [
-            {"motivo": e.get("motivo"), "protocolo": e.get("protocolo")} for e in bank.get("encaminhamentos", [])
+            {"motivo": e.get("motivo"), "protocolo": e.get("protocolo"), "cliente_id": e.get("cliente_id")}
+            for e in bank.get("encaminhamentos", [])
         ],
     }
 
@@ -438,7 +442,90 @@ def render_report(run_id: str, meta: dict, results: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# ===================================================================== reavaliação
+def regrade(run_id: str, label: str | None = None) -> str:
+    """Reavalia uma execução gravada com os avaliadores e o catálogo ATUAIS, sem chamar o agente: mesmos eventos,
+    mesmo estado final do banco, mesmas evidências de áudio. Antes/depois passam a usar a mesma régua.
+    Grava uma nova execução `<run_id>-reav<versão>`; a original fica intacta."""
+    store = EventStore(get_settings().events_db)
+    src = store.execute("SELECT * FROM eval_runs WHERE run_id = ?", (run_id,))
+    if not src:
+        raise SystemExit(f"execução {run_id} não encontrada")
+    catalog = {c.id: c for c in load_scenarios()}
+    new_id = f"{run_id}-reav{EVALUATOR_VERSION.replace('.', '')}"
+    meta = json.loads(src[0]["summary"] or "{}")
+    meta = {k: v for k, v in meta.items() if k != "totais"} | {
+        "reavaliacao_de": run_id,
+        "avaliador": {"tipo": "deterministico", "versao": EVALUATOR_VERSION, "modelo_juiz": None},
+    }
+    store.execute("DELETE FROM eval_results WHERE run_id = ?", (new_id,))
+    store.execute("DELETE FROM eval_scenarios WHERE run_id = ?", (new_id,))
+    store.execute(
+        "INSERT OR REPLACE INTO eval_runs (run_id, started_at, label, agent_version, prompt_version, kb_version,"
+        " evaluator_version, summary) VALUES (?,?,?,?,?,?,?,?)",
+        (
+            new_id,
+            utcnow(),
+            label or f"{src[0]['label'] or run_id} (reavaliado v{EVALUATOR_VERSION})",
+            src[0]["agent_version"],
+            src[0]["prompt_version"],
+            src[0]["kb_version"],
+            EVALUATOR_VERSION,
+            json.dumps(meta),
+        ),
+    )
+    out_dir = RESULTS_DIR / new_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results = []
+    for row in store.execute("SELECT * FROM eval_scenarios WHERE run_id = ? ORDER BY scenario_id", (run_id,)):
+        old = json.loads((RESULTS_DIR / run_id / f"{row['scenario_id']}.json").read_text(encoding="utf-8"))
+        cen = catalog.get(row["scenario_id"])
+        if cen is None or old.get("erro"):
+            res = old  # cenário removido do catálogo ou erro de execução: mantém o registro original
+        else:
+            bank = old["estado_final_banco"]
+            for e in bank.get("encaminhamentos", []):
+                # execuções antigas não gravavam o dono; o banco é zerado a cada cenário e a API só aceita a
+                # identidade da sessão, então todo encaminhamento do estado final é do cliente do cenário
+                e.setdefault("cliente_id", cen.cliente)
+            events = store.events(row["session_id"]) if row["session_id"] else []
+            extra = dict(old.get("evidencias_audio") or {})
+            if extra.get("wer_detalhe"):
+                # o áudio não é re-transcrito: recalcula o WER com a normalização atual sobre o que foi gravado
+                detail = [d | {"wer": wer(d["texto"], d["transcrito"])} for d in extra["wer_detalhe"]]
+                extra |= {"wer_detalhe": detail, "wer_por_segmento": [d["wer"] for d in detail]}
+            run = Run(cen, events, bank, path=row["caminho"], extra=extra)
+            grades, summary = grade(run)
+            res = old | {
+                "cenario": cen.model_dump(mode="json"),
+                "resumo": summary,
+                "avaliacoes": [asdict(g) for g in grades],
+                "evidencias_audio": extra,
+            }
+        _persist(store, new_id, res)
+        (out_dir / f"{row['scenario_id']}.json").write_text(
+            json.dumps(res, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
+        )
+        results.append(res)
+    (out_dir / "relatorio.md").write_text(render_report(new_id, meta, results), encoding="utf-8")
+    store.execute(
+        "UPDATE eval_runs SET finished_at = ?, summary = ? WHERE run_id = ?",
+        (utcnow(), json.dumps(meta | {"totais": _totals(results)}), new_id),
+    )
+    return new_id
+
+
 # ===================================================================== antes/depois (R-45)
+def _useful_latencies(store: EventStore, run_id: str) -> dict[str, list[float]]:
+    """Primeira resposta útil por turno (ms, relógio do navegador), por cenário da execução."""
+    out: dict[str, list[float]] = {}
+    for row in store.execute("SELECT scenario_id, session_id FROM eval_scenarios WHERE run_id = ?", (run_id,)):
+        if row["session_id"]:
+            rows = turn_latencies(store.events(row["session_id"]))
+            out[row["scenario_id"]] = [t["resposta_util_ms"] for t in rows if t["resposta_util_ms"] is not None]
+    return out
+
+
 def compare(run_a: str, run_b: str, store: EventStore | None = None) -> str:
     store = store or EventStore(get_settings().events_db)
     rows = {
@@ -460,6 +547,26 @@ def compare(run_a: str, run_b: str, store: EventStore | None = None) -> str:
         da, db = json.loads(a["dimensoes"]), json.loads(b["dimensoes"])
         changed = [f"{d}: {da[d]}→{db[d]}" for d in DIMENSOES if da.get(d) != db.get(d)]
         lines.append(f"| {sid} | {a['global_status']} | {b['global_status']} | {'; '.join(changed) or '='} |")
+
+    # tempos: primeira resposta útil por turno, só cenários pelo caminho de áudio presentes nas duas execuções
+    la, lb = _useful_latencies(store, run_a), _useful_latencies(store, run_b)
+    common = [sid for sid in ids if la.get(sid) and lb.get(sid)]
+    lines += [
+        "",
+        "## Primeira resposta útil (ms, relógio do navegador; p95 por posição)",
+        "",
+        "| Cenário | antes p50 | antes p95 | n | depois p50 | depois p95 | n |",
+        "|---|---|---|---|---|---|---|",
+    ]
+
+    def fmt(d: dict) -> str:
+        return f"{d['p50']:.0f} | {d['p95']:.0f} | {d['n']}" if d["n"] else "— | — | 0"
+
+    for sid in common:
+        lines.append(f"| {sid} | {fmt(dist(la[sid]))} | {fmt(dist(lb[sid]))} |")
+    all_a = [v for sid in common for v in la[sid]]
+    all_b = [v for sid in common for v in lb[sid]]
+    lines.append(f"| **todos** | {fmt(dist(all_a))} | {fmt(dist(all_b))} |")
     return "\n".join(lines) + "\n"
 
 

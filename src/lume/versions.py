@@ -10,8 +10,11 @@ import hashlib
 from functools import lru_cache
 from pathlib import Path
 
-AGENT_VERSION = "1.0.0"
-EVALUATOR_VERSION = "1.1.0"  # 1.1: alvos de tempo informativos; dimensão parcial = não observado; completude
+AGENT_VERSION = "1.1.0"  # 1.1: a pausa no meio da frase espera a continuação enquanto o VAD indica fala (V02)
+# 1.1: alvos de tempo informativos; dimensão parcial = não observado; completude do áudio
+# 1.2: bloqueio recusado pela API não conta como cartão errado (F03); desconexão do cliente não é silêncio (F04);
+#      WER lê códigos dígito a dígito (V04); S04 sem o termo que a própria cliente diz
+EVALUATOR_VERSION = "1.2.0"
 
 _PKG = Path(__file__).resolve().parent
 

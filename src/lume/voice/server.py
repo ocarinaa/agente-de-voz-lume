@@ -8,7 +8,9 @@ Barge-in (R-10, R-14): quem para o áudio é o CLIENTE (medido lá). Ao receber 
 cancela a geração em andamento (o turno fecha o histórico com o que foi ouvido) e avisa `cancel_response`.
 Operações com efeito continuam (estão blindadas no orquestrador).
 Pausas (R-12): se a transcrição termina "pendurada" (ex.: "...do", "...e"), espera HOLD_INCOMPLETE_S por
-continuação; se outra fala chega enquanto o agente ainda pensa (nada tocado), as falas são unidas.
+continuação. Se o VAD do navegador avisa que o cliente voltou a falar, a espera passa a durar até a próxima fala
+chegar (no máximo HOLD_MAX_S): o turno não começa no meio da continuação. Se outra fala chega enquanto o agente
+ainda pensa (nada tocado), as falas são unidas.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ from lume.observability.telemetry import setup_tracing
 
 STATIC = Path(__file__).resolve().parent / "static"
 HOLD_INCOMPLETE_S = 1.5
+HOLD_MAX_S = 10.0  # cliente voltou a falar durante a espera: aguarda a fala chegar, com limite (sem ciclo infinito)
 STT_SAMPLE_RATE = 16000
 STT_TIMEOUT_S = 15.0
 # Sem silêncio indefinido (R-13): se nada do turno foi falado depois destes segundos, a aplicação avisa que está
@@ -190,6 +193,7 @@ class VoiceSession:
         self.seg_by_id: dict[str, Segment] = {}
         self.turn_task: asyncio.Task | None = None
         self.hold_task: asyncio.Task | None = None
+        self.client_speaking = False  # VAD do navegador: fala começou e o áudio dela ainda não chegou
         self.pending_header: dict | None = None
         self.pending_text: list[str] = []
         self.last_meta: dict = {}
@@ -256,11 +260,12 @@ class VoiceSession:
     async def _on_json(self, m: dict) -> bool:
         t = m.get("type")
         if t == "user_audio":
-            self.pending_header = m
+            self.pending_header, self.client_speaking = m, False
         elif t == "text_input" and m.get("text", "").strip():
             await self._new_utterance(m["text"].strip(), {"input": "texto"})
         elif t == "vad":
             self._client_event("vad", m, m.get("client_ts_ms"))
+            self._on_vad(m.get("event"))
         elif t == "playback":
             seg = self.seg_by_id.get(m.get("segment_id", ""))
             self._client_event("playback", m, m.get("client_ts_ms"), seg)
@@ -291,7 +296,12 @@ class VoiceSession:
                 asyncio.to_thread(self.svc.stt.transcribe, pcm, STT_SAMPLE_RATE), timeout=STT_TIMEOUT_S
             )
         except Exception as e:  # STT falhou: o cliente ouve um pedido para repetir; a sessão continua (R-13)
-            self.conv.emit("stt_error", {"utterance_id": utt_id, "error": type(e).__name__}, source="server")
+            self.conv.emit(
+                "stt_error",
+                {"utterance_id": utt_id, "error": type(e).__name__},
+                turn_id=self.conv.next_turn_id(),
+                response_id=None,
+            )
             await self.send_json({"type": "transcript", "utterance_id": utt_id, "text": "", "low_confidence": True})
             await self._new_utterance("", {"utterance_id": utt_id, "low_confidence": True, "stt_error": True})
             return
@@ -314,7 +324,10 @@ class VoiceSession:
             "audio_file": None if sensitive else f"{self.conv.state.session_id}/cliente_{safe_id}.wav",
         }
         self.conv.emit(
-            "stt", meta | {"text": text, "device": tr.device, "audio_descartado": sensitive}, source="server"
+            "stt",
+            meta | {"text": text, "device": tr.device, "audio_descartado": sensitive},
+            turn_id=self.conv.next_turn_id(),
+            response_id=None,
         )
         await self.send_json(
             {
@@ -344,13 +357,31 @@ class VoiceSession:
         self.last_meta = meta
         full = " ".join(self.pending_text)
         if full and _DANGLING.search(normalize(full).rstrip(" .,!?")) and not meta.get("low_confidence"):
-            self.conv.emit("pause_hold", {"texto_parcial": full, "espera_s": HOLD_INCOMPLETE_S})
-            self.hold_task = asyncio.create_task(self._release_after_hold())
+            self._hold(HOLD_MAX_S if self.client_speaking else HOLD_INCOMPLETE_S, "fala_pendurada", texto_parcial=full)
             return
         self._start_turn()
 
-    async def _release_after_hold(self) -> None:
-        await asyncio.sleep(HOLD_INCOMPLETE_S)
+    def _hold(self, seconds: float, motivo: str, **extra: Any) -> None:
+        """(Re)arma a espera: se nenhuma fala chegar em `seconds`, o turno começa com o que já foi dito."""
+        if self.hold_task and not self.hold_task.done():
+            self.hold_task.cancel()
+        payload = {"motivo": motivo, "espera_s": seconds, **extra}
+        self.conv.emit("pause_hold", payload, turn_id=self.conv.next_turn_id(), response_id=None)
+        self.hold_task = asyncio.create_task(self._release_after_hold(seconds))
+
+    def _on_vad(self, event: str | None) -> None:
+        holding = self.hold_task is not None and not self.hold_task.done()
+        if event in ("speech_start", "speech_real_start"):
+            self.client_speaking = True
+            if holding and event == "speech_start":  # voltou a falar: espera a continuação chegar
+                self._hold(HOLD_MAX_S, "cliente_voltou_a_falar")
+        elif event == "misfire":  # era ruído, não fala: volta à espera curta
+            self.client_speaking = False
+            if holding:
+                self._hold(HOLD_INCOMPLETE_S, "falso_inicio_de_fala")
+
+    async def _release_after_hold(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
         self._start_turn()
 
     def _start_turn(self) -> None:

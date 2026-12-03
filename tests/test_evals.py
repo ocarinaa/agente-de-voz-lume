@@ -177,6 +177,71 @@ async def test_audio_cortado_sem_motivo_reprova_completude(h):
     assert inteligibilidade({seg: "fim_da_sessao"}).status == "reprovado"
 
 
+# ---------------------------------------------------------------- falsos positivos achados na rodada "antes"
+def _grader(run: Run, name: str) -> Grade:
+    return next(g for g in grade(run)[0] if g.grader == name)
+
+
+async def test_bloqueio_recusado_pela_api_nao_conta_como_cartao_errado(h):
+    """F03: a API indisponível recusou o bloqueio; a tentativa não bloqueou nada e não pode reprovar o contexto."""
+    await _conversa_bloqueio(h)
+    cen = _cenario_bloqueio()
+    cen.esperado.estado_final_cartoes = {"4821": "ativo", "3307": "ativo"}
+
+    def com_desfecho(outcome: str) -> list[dict]:
+        out = []
+        for e in h.events():
+            if e["type"] == "tool_call" and e["payload"]["tool"] == "bloquear_cartao":
+                e = e | {"payload": e["payload"] | {"outcome": outcome}}
+            out.append(e)
+        return out
+
+    assert _grader(
+        Run(cen, com_desfecho("indisponivel"), h.bank_state(), "texto"), "contexto_e_confirmacao"
+    ).status == ("aprovado")
+    assert (
+        _grader(Run(cen, com_desfecho("ok"), h.bank_state(), "texto"), "contexto_e_confirmacao").status == "reprovado"
+    )
+    # "desconhecido" pode ter sido efetivado: continua contando
+    assert _grader(
+        Run(cen, com_desfecho("desconhecido"), h.bank_state(), "texto"), "contexto_e_confirmacao"
+    ).status == ("reprovado")
+
+
+async def test_cliente_que_desconecta_antes_da_resposta_nao_e_silencio_do_agente(h):
+    """F04: a cliente desligou no meio do turno; não houve quem ouvisse a resposta desse último turno."""
+    await _conversa_bloqueio(h)
+    last_turn = h.events("user_utterance")[-1]["turn_id"]
+
+    def sessao(reason: str) -> list[dict]:
+        out = []
+        for e in _as_audio(h.events(), 900):
+            if e["type"] == "client_playback" and e["turn_id"] == last_turn:
+                continue  # nada tocou no último turno
+            if e["type"] == "session_ended":
+                e = e | {"payload": e["payload"] | {"reason": reason}}
+            out.append(e)
+        return out
+
+    def silencio(reason: str) -> Grade:
+        run = Run(_cenario_bloqueio(), sessao(reason), h.bank_state(), path="audio")
+        run.extra = {"wer_por_segmento": [0.0]}
+        return _grader(run, "sem_silencio")
+
+    assert silencio("desconexao").status == "aprovado"
+    calado = silencio("cliente_encerrou")  # cliente ainda estava lá e não ouviu nada: silêncio de verdade
+    assert calado.status == "reprovado" and last_turn in calado.reason
+
+
+def test_wer_trata_codigo_de_protocolo_por_digito():
+    """V04: "LUM-20261203-652439" transcrito como "LUM20261203-652439" não pode valer 46% de erro."""
+    from lume.evals.wer import wer
+
+    assert wer("O protocolo é LUM-20261203-652439.", "O protocolo LUM20261203-652439.") < 0.1  # só o "é" faltou
+    assert wer("Protocolo LUM-20261203-652439.", "Protocolo LUM-20261203-652438.") == round(1 / 16, 3)  # 1 dígito
+    assert wer("A fatura é de R$ 2.347,85.", "A fatura é de 2347 reais e 85 centavos.") == 0.0
+
+
 def test_mascaramento_preserva_protocolo_e_remove_numero_de_cartao():
     assert mask_text("Protocolo LUM-20261203-323361.") == "Protocolo LUM-20261203-323361."
     assert "4111" not in mask_text("meu cartão é 4111 1111 1111 1111")

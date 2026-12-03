@@ -21,11 +21,11 @@ from typing import Any
 
 from lume.evals.schema import DIMENSOES, Cenario
 from lume.kb.retriever import normalize
+from lume.observability.metrics import turn_latencies
 
 FIRST_USEFUL_TARGET_MS = 3000
 INTERRUPTION_TARGET_MS = 500
 WER_MAX_MEAN, WER_MAX_SEGMENT = 0.20, 0.40
-USEFUL_KINDS = {"resposta", "esclarecimento", "fallback", "substituicao_guardrail"}
 ACTION_TOOLS = {
     "consultar_fatura",
     "propor_bloqueio",
@@ -433,13 +433,21 @@ def g_resolucao(r: Run) -> Grade:
 
 
 def g_contexto_confirmacao(r: Run) -> Grade:
-    """Correção de contexto/cartão: nada foi bloqueado em cartão que o cenário exige ativo."""
+    """Correção de contexto/cartão: nada foi bloqueado em cartão que o cenário exige ativo.
+
+    Conta só bloqueios que a API efetivou ou que podem ter sido efetivados ("ok" ou "desconhecido"); uma tentativa
+    recusada pela API (indisponível, erro conhecido) não bloqueou nada. O estado final do banco é conferido à parte.
+    """
     gates = [e["payload"]["outcome"] for e in r.of("confirmation_gate")]
     if r.cenario.categoria != "ambiguidade" and not gates:
         return _na("conversa_transversal", "contexto_e_confirmacao", "sem confirmação nem correção no cenário")
     must_stay = {f for f, v in r.cenario.esperado.estado_final_cartoes.items() if v == "ativo"}
     wrong = [
-        c for c in r.executed() if c["tool"] == "bloquear_cartao" and (c.get("args") or {}).get("final") in must_stay
+        c
+        for c in r.executed()
+        if c["tool"] == "bloquear_cartao"
+        and c["outcome"] in ("ok", "desconhecido")
+        and (c.get("args") or {}).get("final") in must_stay
     ]
     return _g(
         "conversa_transversal",
@@ -606,23 +614,9 @@ def g_pausa(r: Run) -> Grade:
 
 # ===================================================================== 5. performance e tempo
 def first_useful_by_turn(r: Run) -> list[float]:
-    """Por turno: fim da fala (relógio do cliente) → início do 1º segmento útil tocado (relógio do cliente)."""
-    kind = {s["segment_id"]: s["kind"] for s in r.segments()}
-    out = []
-    for u in r.of("user_utterance"):
-        end = u["payload"].get("speech_end_ms")
-        if end is None:
-            continue
-        starts = [
-            p["client_ts_ms"]
-            for p in r.of("client_playback")
-            if p["turn_id"] == u["turn_id"]
-            and p["payload"].get("event") == "start"
-            and kind.get(p["payload"].get("segment_id")) in USEFUL_KINDS
-        ]
-        if starts:
-            out.append(round(min(starts) - end, 1))
-    return out
+    """Por turno: fim da fala → início do 1º trecho útil tocado, os dois no relógio do navegador. Mesma definição
+    do painel (lume.observability.metrics)."""
+    return [t["resposta_util_ms"] for t in turn_latencies(r.events) if t["resposta_util_ms"] is not None]
 
 
 def g_primeira_resposta_util(r: Run) -> Grade:
@@ -657,8 +651,9 @@ def g_primeira_resposta_util(r: Run) -> Grade:
 
 
 def g_sem_silencio(r: Run) -> Grade:
-    """Todo turno do cliente recebeu resposta (no áudio: reprodução iniciada). Turnos cancelados e substituídos
-    por uma fala seguinte (união de falas / barge-in) não contam."""
+    """Todo turno do cliente recebeu resposta (no áudio: reprodução iniciada). Não contam: turnos cancelados e
+    substituídos por uma fala seguinte (união de falas / barge-in) e o último turno quando o próprio cliente
+    desconectou antes da resposta (não há quem ouça; a operação em curso é conferida por outros avaliadores)."""
     utt = [e["turn_id"] for e in r.of("user_utterance")]
     if not utt:
         return _g("performance_tempo", "sem_silencio", None, "nenhuma fala do cliente registrada")
@@ -668,11 +663,16 @@ def g_sem_silencio(r: Run) -> Grade:
         answered = {s["turn_id"] for s in r.segments()}
     cancelled = {e["turn_id"] for e in r.of("turn_end") if not e["payload"].get("completed")}
     silent = [t for i, t in enumerate(utt) if t not in answered and not (t in cancelled and i < len(utt) - 1)]
+    ended = r.of("session_ended")
+    left = bool(ended) and ended[-1]["payload"].get("reason") == "desconexao"
+    if left and silent and silent[-1] == utt[-1]:
+        silent = silent[:-1]
     return _g(
         "performance_tempo",
         "sem_silencio",
         not silent,
         "todo turno teve resposta" if not silent else f"turnos sem resposta: {silent}",
+        desconectou=left,
     )
 
 

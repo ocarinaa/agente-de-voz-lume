@@ -5,6 +5,8 @@ uv run lume chat [--cliente ID]  conversa em TEXTO com o agente real (precisa da
 uv run lume serve                servidor de voz
 uv run lume eval [--ids ...]     roda os cenários de avaliação e gera o relatório
 uv run lume eval-compare A B     compara duas execuções (antes/depois de uma correção)
+uv run lume eval-regrade RUN     reavalia uma execução gravada com os avaliadores atuais (sem chamar o agente)
+uv run lume painel               painel (Streamlit) sobre os eventos persistidos
 """
 
 from __future__ import annotations
@@ -84,6 +86,21 @@ def _eval(args: argparse.Namespace) -> None:
     asyncio.run(run_all(args.ids or None, forced, args.label))
 
 
+def _eval_regrade(args: argparse.Namespace) -> None:
+    from lume.evals.runner import RESULTS_DIR, regrade
+
+    new_id = regrade(args.run_id, args.label)
+    print(f"Reavaliado: {new_id}\nRelatório: {RESULTS_DIR / new_id / 'relatorio.md'}")
+
+
+def _painel(_args: argparse.Namespace) -> None:
+    import subprocess
+    from pathlib import Path
+
+    app = Path(__file__).with_name("dashboard.py")
+    subprocess.run([sys.executable, "-m", "streamlit", "run", str(app), "--server.headless", "true"], check=False)
+
+
 def _eval_compare(args: argparse.Namespace) -> None:
     from lume.evals.runner import write_comparison
 
@@ -112,6 +129,11 @@ def main() -> None:
     ec.add_argument("run_a")
     ec.add_argument("run_b")
     ec.set_defaults(fn=_eval_compare)
+    er = sub.add_parser("eval-regrade", help="reavalia uma execução gravada com os avaliadores atuais")
+    er.add_argument("run_id")
+    er.add_argument("--label")
+    er.set_defaults(fn=_eval_regrade)
+    sub.add_parser("painel", help="painel de operação, qualidade, detalhe e curadoria").set_defaults(fn=_painel)
     args = p.parse_args()
     args.fn(args)
 

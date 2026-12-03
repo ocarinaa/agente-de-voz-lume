@@ -41,10 +41,19 @@ class BrokenSTT:
         raise RuntimeError("STT indisponível")
 
 
+class FakeSTT:
+    def __init__(self, texts: list[str]) -> None:
+        self.texts = list(texts)
+
+    def transcribe(self, pcm: bytes, rate: int):
+        return types.SimpleNamespace(
+            text=self.texts.pop(0), latency_ms=10.0, audio_ms=900.0, avg_logprob=-0.1, no_speech_prob=0.01, device="cpu"
+        )
+
+
 def _session(h, tmp_path, stt=None) -> srv.VoiceSession:
-    settings = h.conv.s.model_copy(update={"audio_dir": tmp_path})
     svc = types.SimpleNamespace(
-        settings=settings,
+        settings=h.conv.s,
         store=h.store,
         kb=h.conv.kb,
         stt=stt,
@@ -54,6 +63,7 @@ def _session(h, tmp_path, stt=None) -> srv.VoiceSession:
         sensitive=set(),
     )
     vs = srv.VoiceSession(FakeWS(), svc, h.conv.state.cliente_id, "simulation", h.conv.backend)
+    vs.audio_dir.rmdir()  # pasta vazia criada para a sessão descartada; o teste grava em tmp_path
     vs.conv, vs.audio_dir = h.conv, tmp_path  # a conversa do harness usa a API simulada em processo
     return vs
 
@@ -104,3 +114,48 @@ async def test_modelo_lento_gera_mensagem_de_espera_e_classificacao_chega_ao_nav
     routing = h.events("routing")[-1]
     assert (wait_ev["turn_id"], wait_ev["trace_id"]) == (routing["turn_id"], routing["trace_id"])
     assert h.conv.wait_segment("fora de turno") is None
+
+
+async def _speak(vs: srv.VoiceSession, utt_id: str) -> None:
+    await vs._on_json({"type": "user_audio", "utterance_id": utt_id})
+    await vs._on_audio(b"\x00\x00" * 1600)
+
+
+async def test_pausa_no_meio_da_frase_espera_a_continuacao_enquanto_o_cliente_fala(h, tmp_path, monkeypatch):
+    """V02 da rodada "antes": a espera curta vencia enquanto a cliente já dizia "cartão Platinum" (R-12)."""
+    await h.start()
+    monkeypatch.setattr(srv, "HOLD_INCOMPLETE_S", 0.05)
+    vs = _session(h, tmp_path, stt=FakeSTT(["Quero saber o valor da fatura do...", "cartão Platinum."]))
+    h.routes.append(route("consultar_fatura", "faturas"))
+    h.script([tool("consultar_fatura", final="4821")], [text("A fatura do Platinum está em R$ 2.347,85.")])
+
+    await _speak(vs, "u1")
+    await vs._on_json({"type": "vad", "event": "speech_start", "client_ts_ms": 1.0})  # voltou a falar
+    await asyncio.sleep(0.2)  # a espera curta já teria vencido
+    assert vs.turn_task is None  # o agente não age no meio da continuação
+    await _speak(vs, "u2")
+    await vs.turn_task
+
+    utt = h.events("user_utterance")[-1]
+    assert utt["payload"]["text"] == "Quero saber o valor da fatura do... cartão Platinum."
+    assert len(h.events("user_utterance")) == 1  # um turno só, sem "sua frase ficou incompleta"
+    # as transcrições e as esperas ficam no turno que elas abriram (não no anterior)
+    assert {e["turn_id"] for e in h.events("stt") + h.events("pause_hold")} == {utt["turn_id"]}
+    motivos = [e["payload"]["motivo"] for e in h.events("pause_hold")]
+    assert motivos == ["fala_pendurada", "cliente_voltou_a_falar"]
+
+
+async def test_falso_inicio_de_fala_durante_a_pausa_volta_a_espera_curta(h, tmp_path, monkeypatch):
+    await h.start()
+    monkeypatch.setattr(srv, "HOLD_INCOMPLETE_S", 0.05)
+    vs = _session(h, tmp_path, stt=FakeSTT(["Quero saber o valor da fatura do"]))
+    h.routes.append(route("consultar_fatura", "faturas"))
+    h.script([text("De qual cartão você quer a fatura: Platinum final 4821 ou Essencial final 3307?")])
+
+    await _speak(vs, "u1")
+    await vs._on_json({"type": "vad", "event": "speech_start", "client_ts_ms": 1.0})
+    await vs._on_json({"type": "vad", "event": "misfire", "client_ts_ms": 90.0})  # era ruído
+    await asyncio.wait_for(vs.hold_task, 1)
+    await vs.turn_task  # o turno começa com o que foi dito, sem esperar os 10 s
+    assert h.events("user_utterance")[-1]["payload"]["text"] == "Quero saber o valor da fatura do"
+    assert h.events("pause_hold")[-1]["payload"]["motivo"] == "falso_inicio_de_fala"

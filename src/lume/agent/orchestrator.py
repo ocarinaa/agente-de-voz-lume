@@ -269,6 +269,10 @@ class Conversation:
         )
 
     # ================================================================ turno
+    def next_turn_id(self) -> str:
+        """Id do turno que a próxima fala vai abrir: a transcrição chega antes do turno e pertence a ele."""
+        return f"{self.state.session_id}-t{self.state.turn_index + 1:02d}"
+
     async def handle_turn(self, utterance: str, meta: dict | None = None) -> AsyncIterator[Segment]:
         async with self._lock:
             async for seg in self._turn(utterance, meta or {}):
