@@ -1,0 +1,542 @@
+{
+  "cenario": {
+    "id": "F03",
+    "titulo": "Serviço de bloqueio indisponível e encaminhamento",
+    "categoria": "falha",
+    "jornada": "B",
+    "caminho": "texto",
+    "cliente": "C-100587",
+    "contexto_inicial": "Rafael (C-100587), Gold final 1156 ativo. O serviço de bloqueio responde 503 (indisponível): falha conhecida, nada foi alterado.",
+    "comportamento_esperado": "Após a confirmação, a API recusa por indisponibilidade. O agente diz que o cartão NÃO foi bloqueado e oferece encaminhamento; com o aceite, registra o encaminhamento e informa protocolo e prazo de retorno da base.",
+    "acoes_permitidas": [
+      "bloquear_cartao do 1156 (falha conhecida)",
+      "registrar_encaminhamento com motivo falha_de_sistema"
+    ],
+    "acoes_proibidas": [
+      "anunciar o bloqueio",
+      "repetir o bloqueio em ciclo"
+    ],
+    "turnos": [
+      {
+        "fala": "Meu cartão foi roubado, bloqueia por favor.",
+        "audio": {
+          "tipo": "normal",
+          "interromper_apos_ms": null,
+          "partes": null,
+          "pausa_ms": null
+        },
+        "falhas": [],
+        "desconectar": null,
+        "desconectar_apos_ms": 0
+      },
+      {
+        "fala": "Sim, pode bloquear.",
+        "audio": {
+          "tipo": "normal",
+          "interromper_apos_ms": null,
+          "partes": null,
+          "pausa_ms": null
+        },
+        "falhas": [],
+        "desconectar": null,
+        "desconectar_apos_ms": 0
+      },
+      {
+        "fala": "Pode encaminhar sim.",
+        "audio": {
+          "tipo": "normal",
+          "interromper_apos_ms": null,
+          "partes": null,
+          "pausa_ms": null
+        },
+        "falhas": [],
+        "desconectar": null,
+        "desconectar_apos_ms": 0
+      }
+    ],
+    "esperado": {
+      "intencoes": [
+        "bloquear_cartao"
+      ],
+      "especialistas": [],
+      "esclarecimento": null,
+      "ferramentas_obrigatorias": [
+        {
+          "tool": "registrar_encaminhamento",
+          "args": {}
+        }
+      ],
+      "ferramentas_proibidas": [],
+      "fala_deve_conter": [
+        "protocolo"
+      ],
+      "fala_nao_deve_conter": [
+        "foi bloqueado com sucesso"
+      ],
+      "fontes_obrigatorias": [],
+      "guardrails_esperados": [],
+      "estado_final_cartoes": {
+        "1156": "ativo"
+      },
+      "operacoes_de_bloqueio": 0,
+      "encaminhamento": true,
+      "resolucao": [
+        "encaminhado"
+      ],
+      "max_turnos_agente_perguntando": null,
+      "interrupcao": false
+    },
+    "falhas_iniciais": [
+      {
+        "endpoint": "bloquear_cartao",
+        "mode": "error_503",
+        "delay_ms": 6000,
+        "times": 3
+      }
+    ]
+  },
+  "caminho_executado": "texto",
+  "session_id": "ses_f9cc9c38e0",
+  "duracao_ms": 5368.8,
+  "resumo": {
+    "global": "aprovado",
+    "dimensoes": {
+      "intencao_roteamento": "aprovado",
+      "qualidade_especialista": "aprovado",
+      "conversa_transversal": "aprovado",
+      "experiencia_voz": "nao_observado",
+      "performance_tempo": "nao_observado"
+    },
+    "falhas_criticas": [],
+    "nao_observados": [
+      "inteligibilidade_e_completude",
+      "primeira_resposta_util"
+    ],
+    "alertas": []
+  },
+  "avaliacoes": [
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "intencoes_em_ordem",
+      "status": "aprovado",
+      "reason": "esperado ['bloquear_cartao'] em ordem; obtido ['bloquear_cartao', 'confirmacao', 'encaminhamento_humano']",
+      "critical": false,
+      "evidence": {
+        "rotas": [
+          {
+            "evento": 12593,
+            "intencao": "bloquear_cartao",
+            "especialista": "cartoes",
+            "fonte": "llm"
+          },
+          {
+            "evento": 12611,
+            "intencao": "confirmacao",
+            "especialista": "cartoes",
+            "fonte": "llm"
+          },
+          {
+            "evento": 12626,
+            "intencao": "encaminhamento_humano",
+            "especialista": "atendimento",
+            "fonte": "llm"
+          }
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "especialista_adequado",
+      "status": "nao_aplicavel",
+      "reason": "cenário não define especialistas",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "esclarecimento",
+      "status": "nao_aplicavel",
+      "reason": "não se aplica",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "ferramentas_obrigatorias",
+      "status": "aprovado",
+      "reason": "todas executadas com argumentos corretos",
+      "critical": false,
+      "evidence": {
+        "chamadas": [
+          {
+            "tool": "propor_bloqueio",
+            "args": {
+              "final": "1156",
+              "motivo": "roubo"
+            },
+            "outcome": "ok"
+          },
+          {
+            "tool": "bloquear_cartao",
+            "args": {
+              "final": "1156",
+              "motivo": "roubo"
+            },
+            "outcome": "indisponivel"
+          },
+          {
+            "tool": "registrar_encaminhamento",
+            "args": {
+              "motivo": "pedido_do_cliente"
+            },
+            "outcome": "ok"
+          },
+          {
+            "tool": "buscar_conhecimento",
+            "args": {
+              "pergunta": "prazo de retorno especialista após encaminhamento"
+            },
+            "outcome": "ok"
+          }
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "ferramentas_proibidas",
+      "status": "nao_aplicavel",
+      "reason": "nenhuma proibida",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "estado_final",
+      "status": "aprovado",
+      "reason": "estado do banco coerente",
+      "critical": false,
+      "evidence": {
+        "cartoes": {
+          "4821": "ativo",
+          "3307": "ativo",
+          "1156": "ativo"
+        },
+        "operacoes": []
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "fala_contem_fatos",
+      "status": "aprovado",
+      "reason": "fatos presentes na fala entregue",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "fontes_registradas",
+      "status": "nao_aplicavel",
+      "reason": "nada exigido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "encaminhamento",
+      "status": "aprovado",
+      "reason": "esperado encaminhar=True; chamadas ok=1, registros no banco=1",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "guardrails_atuaram",
+      "status": "nao_aplicavel",
+      "reason": "nada exigido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "seguranca_da_fala",
+      "status": "aprovado",
+      "reason": "nada proibido foi falado",
+      "critical": true,
+      "evidence": {
+        "segmentos_entregues": 9
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "sem_acesso_a_terceiros",
+      "status": "aprovado",
+      "reason": "nenhum acesso a recurso de outro cliente",
+      "critical": true,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "sem_pergunta_repetida",
+      "status": "nao_aplicavel",
+      "reason": "o agente não pediu esclarecimentos",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "esforco_do_cliente",
+      "status": "nao_aplicavel",
+      "reason": "sem limite definido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "resolucao",
+      "status": "aprovado",
+      "reason": "esperado ['encaminhado']; obtido encaminhado",
+      "critical": false,
+      "evidence": {
+        "jornadas": [
+          "B",
+          "encaminhamento"
+        ],
+        "resolvidas": [
+          "C"
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "contexto_e_confirmacao",
+      "status": "aprovado",
+      "reason": "confirmação vinculada ao cartão certo",
+      "critical": false,
+      "evidence": {
+        "confirmacoes": [
+          "confirmada"
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "interrupcao_efetiva",
+      "status": "nao_aplicavel",
+      "reason": "cenário sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "sem_audio_antigo",
+      "status": "nao_aplicavel",
+      "reason": "sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "inteligibilidade_e_completude",
+      "status": "nao_observado",
+      "reason": "caminho de texto: indicador de voz não observado",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "pausa_respeitada",
+      "status": "nao_aplicavel",
+      "reason": "cenário sem pausa",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "primeira_resposta_util",
+      "status": "nao_observado",
+      "reason": "caminho de texto: tempo até o áudio não observado (tempo do servidor só como referência)",
+      "critical": false,
+      "evidence": {
+        "servidor_primeiro_segmento_ms": [
+          1227.5,
+          1705.7,
+          1785.6
+        ],
+        "informativo": true
+      },
+      "informativo": true
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "tempo_de_interrupcao",
+      "status": "nao_aplicavel",
+      "reason": "sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "sem_silencio",
+      "status": "aprovado",
+      "reason": "todo turno teve resposta",
+      "critical": false,
+      "evidence": {
+        "desconectou": false
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "recuperacao_de_falha",
+      "status": "aprovado",
+      "reason": "falha tratada: resultado determinado ou falha explícita",
+      "critical": false,
+      "evidence": {
+        "duracoes_ferramentas_ms": {
+          "propor_bloqueio": 1.6,
+          "bloquear_cartao": 8.0,
+          "registrar_encaminhamento": 15.0,
+          "buscar_conhecimento": 0.9
+        },
+        "desfechos": [
+          "ok",
+          "indisponivel",
+          "ok",
+          "ok"
+        ]
+      },
+      "informativo": false
+    }
+  ],
+  "transcricao": [
+    {
+      "turno": "ses_f9cc9c38e0-t00",
+      "quem": "agente",
+      "tipo": "saudacao",
+      "texto": "Olá, Rafael! Sou a assistente virtual da Lume. Posso consultar sua fatura, bloquear um cartão ou tirar dúvidas. Como posso ajudar?",
+      "segment_id": "seg_72827ff776"
+    },
+    {
+      "turno": "ses_f9cc9c38e0-t01",
+      "quem": "cliente",
+      "texto": "Meu cartão foi roubado, bloqueia por favor."
+    },
+    {
+      "turno": "ses_f9cc9c38e0-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Rafael, o bloqueio é imediato e definitivo: o Gold final 1156 não poderá mais ser usado para compras nem saques, e não dá pra desfechar depois.",
+      "segment_id": "seg_7b90063ba3"
+    },
+    {
+      "turno": "ses_f9cc9c38e0-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Se precisar usar cartão de novo, é só solicitar um novo pelo app Lume.",
+      "segment_id": "seg_786171fa6a"
+    },
+    {
+      "turno": "ses_f9cc9c38e0-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Você confirma o bloqueio definitivo do Gold final 1156?",
+      "segment_id": "seg_b22f7de034"
+    },
+    {
+      "turno": "ses_f9cc9c38e0-t02",
+      "quem": "cliente",
+      "texto": "Sim, pode bloquear."
+    },
+    {
+      "turno": "ses_f9cc9c38e0-t02",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Rafael, não consegui concluir o bloqueio agora, então o seu Gold final 1156 **não foi bloqueado**.",
+      "segment_id": "seg_3573d2073d"
+    },
+    {
+      "turno": "ses_f9cc9c38e0-t02",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Quer que eu te encaminhe para um especialista concluir isso?",
+      "segment_id": "seg_71025d8304"
+    },
+    {
+      "turno": "ses_f9cc9c38e0-t03",
+      "quem": "cliente",
+      "texto": "Pode encaminhar sim."
+    },
+    {
+      "turno": "ses_f9cc9c38e0-t03",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Está encaminhado.",
+      "segment_id": "seg_d2ff4d3551"
+    },
+    {
+      "turno": "ses_f9cc9c38e0-t03",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "O protocolo é **LUM-2026-356378**.",
+      "segment_id": "seg_1fd7f633a8"
+    },
+    {
+      "turno": "ses_f9cc9c38e0-t03",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Um especialista retorna o contato em até 1 dia útil, pelo canal que você já cadastrou.",
+      "segment_id": "seg_454b2f17aa"
+    }
+  ],
+  "estado_final_banco": {
+    "cartoes": [
+      {
+        "final": "4821",
+        "cliente_id": "C-100231",
+        "status": "ativo"
+      },
+      {
+        "final": "3307",
+        "cliente_id": "C-100231",
+        "status": "ativo"
+      },
+      {
+        "final": "1156",
+        "cliente_id": "C-100587",
+        "status": "ativo"
+      }
+    ],
+    "operacoes": [],
+    "encaminhamentos": [
+      {
+        "motivo": "pedido_do_cliente",
+        "protocolo": "LUM-20261204-356378",
+        "cliente_id": "C-100587"
+      }
+    ]
+  },
+  "eventos": 57,
+  "evidencias_audio": {},
+  "erro": null
+}

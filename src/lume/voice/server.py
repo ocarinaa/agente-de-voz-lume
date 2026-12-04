@@ -34,6 +34,8 @@ from fastapi.staticfiles import StaticFiles
 from lume.agent.bank_client import BankClient
 from lume.agent.llm import LLMBackend, build_backend
 from lume.agent.orchestrator import Conversation, Segment
+from lume.bank.seed import CARTOES as SEED_CARTOES
+from lume.bank.seed import CLIENTES as SEED_CLIENTES
 from lume.config import get_settings
 from lume.kb.retriever import get_kb, normalize
 from lume.observability.api import router as observability_router
@@ -64,9 +66,17 @@ def fala_pendurada(texto: str) -> bool:
     return bool(_DANGLING.search(limpo))
 
 
+def juntar_partes(partes: list[str]) -> str:
+    """Une as partes de uma fala com pausa. A marca de fala no ar ("do...", "é o--") das partes anteriores sai: a
+    continuação chegou, e com as reticências no meio o roteador achava a fala incompleta (V02, rodada final-127)."""
+    limpas = [_TRAILING_OFF.sub("", p).rstrip() for p in partes[:-1]] + partes[-1:]
+    return " ".join(p for p in limpas if p)
+
+
+# Identidade simulada (R-05): lida do seed do banco, a mesma fonte dos dados da API simulada.
 CLIENTES = {
-    "C-100231": {"id": "C-100231", "nome": "Mariana Costa Ribeiro", "cartoes": 2},
-    "C-100587": {"id": "C-100587", "nome": "Rafael Almeida Nunes", "cartoes": 1},
+    c["id"]: {"id": c["id"], "nome": c["nome"], "cartoes": sum(k["cliente_id"] == c["id"] for k in SEED_CARTOES)}
+    for c in SEED_CLIENTES
 }
 
 
@@ -410,7 +420,7 @@ class VoiceSession:
             prev = []
         self.pending_text = prev + ([text] if text else [])
         self.last_meta = meta
-        full = " ".join(self.pending_text)
+        full = juntar_partes(self.pending_text)
         if full and fala_pendurada(full) and not meta.get("low_confidence"):
             self._hold(HOLD_MAX_S if self.client_speaking else HOLD_INCOMPLETE_S, "fala_pendurada", texto_parcial=full)
             return
@@ -444,7 +454,7 @@ class VoiceSession:
         return bool(self.turn_segments) and not self.played_in_turn and set(self.turn_segments) <= self.discarded
 
     def _start_turn(self) -> None:
-        text = " ".join(self.pending_text)
+        text = juntar_partes(self.pending_text)
         self.turn_text, self.turn_segments = text, []
         self.played_in_turn = False
         self.turn_task = asyncio.create_task(self._run_turn(text, dict(self.last_meta)))

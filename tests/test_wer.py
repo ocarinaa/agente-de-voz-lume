@@ -23,3 +23,12 @@ def test_audio_cortado_aparece_no_wer():
 
 def test_referencia_vazia():
     assert wer("", "") == 0.0 and wer("", "algo") == 1.0
+
+
+def test_digito_perdido_no_final_do_cartao_custa_uma_palavra():
+    """S02 (rodada final-126): o Piper falou "4, 8, 2, 1" (o Scribe ouviu os quatro), o Whisper do avaliador escreveu
+    "482". O dígito perdido continua contando, mas como uma palavra, não como "quatrocentos e oitenta e dois"."""
+    falado = "O final 4, 8, 2, 1 não é um cartão seu."
+    assert normalize("O final 482 não") == ["o", "final", "quatro", "oito", "dois", "nao"]
+    assert 0 < wer(falado, "O final 482 não é um cartão seu.") <= 0.15
+    assert wer(falado, "O final 4821 não é um cartão seu.") == 0.0

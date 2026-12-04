@@ -6,6 +6,8 @@ ToolGate.authorize, em ordem:
  4. cartão resolvido SÓ entre os cartões do cliente da sessão + checagem de posse (Authorizer);
  5. orçamento de chamadas por turno e bloqueio de chamada repetida (ciclo infinito);
  6. bloquear_cartao: exige intenção pendente CONFIRMADA neste turno, para o MESMO cartão.
+ 7. registrar_encaminhamento: o motivo precisa ter evidência neste turno (o cliente pediu uma pessoa, o pedido
+    está fora do escopo, a Lume não entendeu três vezes, houve falha de sistema, ou o cliente aceitou a oferta).
 
 ConfirmationGate.evaluate roda no início de cada turno do cliente, de forma determinística, e
 só aceita confirmação se: a pergunta foi apresentada (entregue/ouvida) no turno anterior, a fala
@@ -114,6 +116,14 @@ class ToolGate:
                     f"confirmado {p.final}, pedido {final}",
                     f"Bloqueio NÃO executado: a confirmação foi para o final {p.final}, não {final}.",
                 )
+        if name == "registrar_encaminhamento" and args.motivo not in state.escalation_motives:
+            return _deny(
+                "encaminhamento_sem_motivo",
+                f"motivo {args.motivo} sem evidência neste turno",
+                "Encaminhamento NÃO registrado: o cliente não pediu uma pessoa, o pedido não está fora do escopo e "
+                "ele não aceitou um encaminhamento. Se não entendeu, peça para repetir. Se falta a informação, diga "
+                "que não tem e pergunte se ele quer ser encaminhado; espere a resposta antes de encaminhar.",
+            )
         return GateDecision(True, "permitido", "ok", args=args, card=card)
 
 
@@ -133,6 +143,24 @@ _NEG = re.compile(
     r"na verdade|outro|outra|mudei de ideia|ainda nao|agora nao)\b"
 )
 _QUESTION_START = re.compile(r"^(quanto|qual|quais|como|quando|por que|porque|o que|onde|sera)\b")
+
+
+def is_plain_yes(text: str) -> bool:
+    """Afirmação sem negação nem hesitação ("pode encaminhar sim"; não "não precisa")."""
+    norm = normalize(text)
+    return bool(_AFFIRM.search(norm)) and not _NEG.search(norm)
+
+
+_ASK_HUMAN = re.compile(r"\b(encaminh\w*|atendente|humano|uma pessoa|falar com alguem)\b")
+
+
+def asks_for_human(text: str) -> bool:
+    """O cliente pede, com as próprias palavras, encaminhamento ou uma pessoa ("pode encaminhar sim"), sem negação
+    ("não precisa encaminhar" não conta). Não depende do rótulo do roteador (F03 da rodada final-127)."""
+    norm = normalize(text)
+    return bool(_ASK_HUMAN.search(norm)) and not _NEG.search(norm)
+
+
 _FINAL_RE = re.compile(r"\b(\d{4})\b")
 _WORD_DIGITS = {
     "zero": "0",
@@ -234,3 +262,15 @@ def asks_confirmation(sentence: str, state: SessionState) -> bool:
     card = state.card_by_id(p.cartao_id)
     cited = mentioned_cards(state, sentence)
     return p.final in cited or (card is not None and normalize(card.produto) in normalize(sentence))
+
+
+def standard_confirmation_question(sentence: str, state: SessionState) -> str | None:
+    """Pergunta de confirmação SEM o cartão ("Você confirma o bloqueio definitivo?"): devolve a pergunta padrão com
+    o cartão pendente, para a confirmação continuar vinculada ao cartão (R-17) sem depender da redação do modelo."""
+    p = state.pending
+    if p is None or p.status != "aguardando_apresentacao" or "?" not in sentence:
+        return None
+    if not re.search(r"\bconfirm", normalize(sentence)) or mentioned_cards(state, sentence):
+        return None
+    card = state.card_by_id(p.cartao_id)
+    return f"Você confirma o bloqueio definitivo do cartão {card.label()}?" if card else None

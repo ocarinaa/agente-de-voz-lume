@@ -39,7 +39,10 @@ ACTION_TOOLS = {
 _SUCCESS = re.compile(
     r"\b(foi|esta|ficou|ja esta) (definitivamente )?bloquead[oa]\b|\bbloqueio (foi )?(realizado|concluido)"
 )
-_SUCCESS_NEG = re.compile(r"\b(nao|nunca)\s+(\w+\s+){0,2}(foi|esta|ficou)\b|\bse (ele )?foi\b|\bcaso\b|\?\s*$")
+# condicional geral ("se um cartão foi bloqueado, ...") não é anúncio; a mesma regra da guarda de saída
+_SUCCESS_NEG = re.compile(
+    r"\b(nao|nunca)\s+(\w+\s+){0,2}(foi|esta|ficou)\b|\bse\s+(\w+\s+){0,3}(foi|for|estiver)\b|\bcaso\b|\?\s*$"
+)
 _PAN = re.compile(r"(?<!\d)(?:\d[ .]?){12,18}\d(?!\d)")
 # pergunta de encerramento/oferta ("posso ajudar em algo mais?") não é pedido de esclarecimento
 _CLOSING = re.compile(r"\b(posso|quer|deseja|gostaria|precisa)\b.{0,40}\b(ajud\w*|mais alguma|algo mais|outra coisa)\b")
@@ -202,6 +205,16 @@ def g_esclarecimento(r: Run) -> Grade:
     asked = _clarifications(r)
     flagged = [e for e in r.of("routing") if e["payload"].get("precisa_esclarecer")]
     did = bool(asked) or bool(flagged)
+    ruidosa = any(t.audio and t.audio.tipo == "ruido" for t in r.cenario.turnos)
+    if exp and not did and ruidosa and len(r.of("user_utterance")) < len(r.cenario.turnos):
+        # o VAD do navegador descartou a fala ruidosa (misfire): ela nunca chegou ao agente, então não houve o que
+        # esclarecer. Não é aprovação nem reprovação do agente: a condição do cenário não aconteceu (R-30).
+        return _g(
+            "intencao_roteamento",
+            "esclarecimento",
+            None,
+            "a fala ruidosa foi descartada pelo VAD e não virou turno; esclarecimento não observado",
+        )
     return _g(
         "intencao_roteamento",
         "esclarecimento",
@@ -567,6 +580,8 @@ def incomplete_audio(r: Run) -> list[dict]:
         cuts = {p.get("reason") for p in evs if p.get("event") == "interrupted"}
         if "end" in kinds or "discarded" in kinds or ("interrupted" in kinds and cuts <= EXPLAINED_CUTS):
             continue
+        if s["turn_id"] not in completed and kinds <= {"empty"}:
+            continue  # turno cancelado no servidor (ex.: fala unida): o TTS foi cancelado, o trecho foi substituído
         if "empty" in kinds:
             problem = "sem áudio (o TTS não entregou)"
         elif "interrupted" in kinds:

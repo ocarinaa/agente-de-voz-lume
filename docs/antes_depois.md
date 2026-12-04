@@ -112,3 +112,23 @@ Medição direta no roteador (mesmo estado do M02, `none`, Cerebras):
 Correção (1.2.3): fala afirmativa que cita o cartão do bloqueio pendente é "sim"; citar outro cartão nunca é "sim".
 `run_20261203_222000_depois-confirmacao-123` com os 7 cenários de confirmação (M02, M03, J03, J04, S06, V04, F02):
 7/7.
+
+## Rodadas de 04/12: 1.2.6 → 1.2.8 (mesmos 24 cenários, Piper)
+
+As correções da rodada 2 ao vivo (1.2.6) passaram pelos 24 cenários três vezes. Cada reprovação foi lida na evidência
+antes de virar correção do agente ou do avaliador.
+
+| Rodada | Resultado | Reprovações e causa | Mudança |
+|---|---|---|---|
+| `final-126` (agente 1.2.6) | 21/24, 0 críticas | M03: pedido de fatura no meio da confirmação roteado como confirmação (agente); S02: o Whisper do avaliador juntou "4, 8, 2, 1" em "482" (avaliador); V02: o driver somava o tempo do Piper à pausa (driver) | 1.2.7 + avaliador 1.3.3 |
+| `final-127` (agente 1.2.7) | 21/24, **1 crítica** | F03: o novo portão de encaminhamento negou "pode encaminhar" depois do 503 (agente); V02: fala unida com "..." no meio, tratada como incompleta (agente); S04: "não tem taxa", regra inventada (agente) | 1.2.8 + avaliador 1.3.4 |
+| `final-128` (agente 1.2.8) | **24/24, 0 críticas** | — | — |
+
+Medição direta no roteador para o M03 (entrada exata do turno, 30 chamadas na Cerebras): 2/30 roteamentos errados
+antes, 0/30 depois. O F03 mostrou que um controle novo também precisa de cenários de falha: o portão de
+encaminhamento estava certo contra encaminhamentos indevidos, mas o contador de falhas não via o 503 do bloqueio.
+
+Primeira resposta útil (p50 / p95, n = 17): 1.2.5 3,06 / 3,55 s → 1.2.8 3,80 / 4,54 s. Comparando etapa por etapa,
+a diferença está no STT pela rede (+80 a +290 ms), no especialista (+150 a +230 ms) e no 1º trecho do Piper na CPU
+local (+70 a +240 ms); nenhuma etapa foi acrescentada ao caminho. Alvo experimental não atingido, investigado e
+declarado.

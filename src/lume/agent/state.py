@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from lume.agent.authz import TupleAuthorizer
+from lume.bank.seed import CLIENTES
 
 PendingStatus = Literal[
     "aguardando_apresentacao",
@@ -82,9 +83,9 @@ class Ledger:
     kb_text: list[str] = field(default_factory=list)  # trechos da base usados (para números de regra)
 
 
-# Nomes da identidade simulada (os mesmos do seed do banco). A sessão usa o do titular; a guarda de saída usa os
-# outros para nunca falar o nome de outro cliente (R-16, R-21).
-CLIENT_NAMES = {"C-100231": "Mariana Costa Ribeiro", "C-100587": "Rafael Almeida Nunes"}
+# Nomes da identidade simulada, lidos do seed do banco (fonte única: "dados poderão variar" na sessão ao vivo).
+# A sessão usa o do titular; a guarda de saída usa os outros para nunca falar o nome de outro cliente (R-16, R-21).
+CLIENT_NAMES = {c["id"]: c["nome"] for c in CLIENTES}
 
 
 @dataclass
@@ -108,6 +109,11 @@ class SessionState:
     sources: list[str] = field(default_factory=list)
     escalated_protocol: str | None = None
     escalations: dict[str, str] = field(default_factory=dict)  # motivo -> protocolo (um chamado por motivo)
+    # motivos de encaminhamento com evidência NESTE turno (a aplicação decide, não o modelo; R-08, R-18)
+    escalation_motives: set[str] = field(default_factory=set)
+    escalation_requested: set[str] = field(default_factory=set)  # pedidos explícitos ainda não atendidos
+    tool_failures: int = 0  # falhas conhecidas de sistema (indisponível, timeout, resultado desconhecido)
+    faturas_consultadas: set[str] = field(default_factory=set)  # finais com fatura já consultada na sessão
     ended: bool = False
 
     # ---------- cartões ----------

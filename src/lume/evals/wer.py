@@ -27,8 +27,9 @@ _LETTER_DIGIT = re.compile(r"(?<=[a-z])(?=\d)|(?<=\d)(?=[a-z])")
 _CODE = re.compile(r"\d+(?:(?:[\s.\-]+|,\s+)\d+)*")
 # a marca é falada "Lúmi" (voice/fala.py); o STT pode escrever Lume, Lumi ou Lum
 _BRAND = re.compile(r"\blum[ei]?\b")
-# final do cartão (4 dígitos) é lido dígito a dígito; "2347 reais" continua sendo número
-_FINAL = re.compile(r"\bfinal\s+(\d{4})\b")
+# final do cartão é lido dígito a dígito; "2347 reais" continua sendo número. Aceita 2 a 4 dígitos: se o STT do
+# avaliador juntar e perder um ("4, 8, 2, 1" → "482"), o dígito perdido custa uma palavra, não "quatrocentos e..."
+_FINAL = re.compile(r"\bfinal\s+(\d{2,4})\b")
 # letras soletradas ("L, U, M" ou "L-U-M") viram uma palavra só ("LUM")
 _SPELLED = re.compile(r"\b[A-Z](?:[\s,.\-]+[A-Z]\b)+")
 _DIGITS = ("zero", "um", "dois", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove")

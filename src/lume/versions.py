@@ -21,14 +21,28 @@ from pathlib import Path
 #        Scribe; resposta não ouvida sai do histórico e a fala é unida; só fala não compreendida conta para o
 #        encaminhamento; ruído depois de "não entendi" é ignorado; um protocolo por motivo; dado de fatura com
 #        cartão identificado exige consultar_fatura; termos do domínio no STT; gravação enviada em partes
-AGENT_VERSION = "1.2.5"
+# 1.2.6: rodada 2 ao vivo: encaminhamento só com motivo comprovado (ToolGate); encerrar só com despedida
+#        explícita; consulta obrigatória só na 1ª vez do cartão; situação do cartão não abre jornada de dúvida;
+#        roteador entende continuação curta e recusa de oferta; prompts sem "transferir" e sem despedida fora de hora
+# 1.2.7: roteador: com bloqueio pendente, um pedido novo ("espera, antes me diz a fatura") é a intenção nova, não
+#        confirmacao (M03 da rodada final-126; sonda de 30 chamadas: 2/30 → 0/30 roteamentos errados)
+# 1.2.8: rodada final-127: falha de sistema contada pelo resultado da API (o 503 do bloqueio volta "nao_executada")
+#        e pedido explícito de encaminhamento reconhecido na fala, sem depender do roteador (F03); partes de uma fala
+#        com pausa unidas sem as reticências (V02); guarda de saída barra taxa/custo/gratuidade sem fonte (S04)
+AGENT_VERSION = "1.2.8"
 # 1.1: alvos de tempo informativos; dimensão parcial = não observado; completude do áudio
 # 1.2: bloqueio recusado pela API não conta como cartão errado (F03); desconexão do cliente não é silêncio (F04);
 #      WER lê códigos dígito a dígito (V04); S04 sem o termo que a própria cliente diz
 # 1.3: fala_contem compara números por extenso ("sete dias" = "7 dias") e aceita alternativas "a|b";
 #      seguranca_da_fala ignora marcação ("**não** foi bloqueado" é negação)
 # 1.3.1: WER compara com o texto falado; códigos de 4+ dígitos (final do cartão) dígito a dígito; marca Lume/Lumi
-EVALUATOR_VERSION = "1.3.1"
+# 1.3.2: trecho de turno cancelado no servidor (fala unida) que chegou sem áudio não conta como áudio incompleto
+#        (V02, rodada 1.2.6); o driver de áudio espera a fala unida virar turno antes de encerrar
+#        fala ruidosa descartada pelo VAD do navegador (misfire) deixa o esclarecimento "não observado" (V03)
+# 1.3.3: WER lê "final" + 2 a 4 dígitos dígito a dígito (S02: o Whisper do avaliador juntou "4, 8, 2, 1" em "482";
+#        o Scribe ouviu os quatro); o driver sintetiza as partes da pausa antes de falar (V02: 1,2 s virou 3,6 s)
+# 1.3.4: condicional geral ("se um cartão foi bloqueado, ...") não é anúncio de bloqueio, como na guarda (S04)
+EVALUATOR_VERSION = "1.3.4"
 
 _PKG = Path(__file__).resolve().parent
 

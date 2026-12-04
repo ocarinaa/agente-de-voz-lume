@@ -36,7 +36,7 @@ async def test_pausa_com_hesitacao_esticada_espera_a_continuacao(h, tmp_path, mo
     assert vs.turn_task is None
     await _speak(vs, "u2")
     await vs.turn_task
-    assert h.events("user_utterance")[-1]["payload"]["text"] == "Queria saber da fatura dooo... cartão Platinum."
+    assert h.events("user_utterance")[-1]["payload"]["text"] == "Queria saber da fatura dooo cartão Platinum."
 
 
 async def test_resposta_toda_descartada_no_navegador_une_a_continuacao(h, tmp_path):
@@ -224,3 +224,160 @@ def test_termos_do_stt_sao_so_nomes_proprios():
     from lume.voice.stt import KEYTERMS
 
     assert set(KEYTERMS) == {"Lume", "Platinum", "Essencial", "Gold"}
+
+
+# ---------------------------------------------------------------- rodada 2 ao vivo de 04/12 (agente 1.2.6)
+def _gate(h, tool_name):
+    return [e["payload"] for e in h.events("tool_gate") if e["payload"]["tool"] == tool_name]
+
+
+async def test_fala_nao_entendida_nao_vira_encaminhamento(h):
+    """Conversa 1: uma fala que o roteador não entendeu virou protocolo com motivo "pedido_do_cliente" (R-08, R-18)."""
+    await h.start()
+    h.script(
+        [tool("registrar_encaminhamento", motivo="pedido_do_cliente", resumo="cliente confuso")],
+        [text("Não entendi bem, pode repetir?")],
+    )
+    await h.say("e é de novembro desse mês-- desse mesmo?", route("incompreensivel", "atendimento", esclarecer=True))
+    assert _gate(h, "registrar_encaminhamento")[-1]["rule"] == "encaminhamento_sem_motivo"
+    assert h.conv.state.escalated_protocol is None
+    assert not h.bank_state().get("encaminhamentos")
+
+
+async def test_oferta_de_encaminhamento_espera_o_sim(h_rafael):
+    """Conversa 3: "vou encaminhar, pode ser?" e o registro no mesmo turno, sem esperar a resposta."""
+    h = h_rafael
+    await h.start()
+    h.script(
+        [tool("registrar_encaminhamento", motivo="fora_do_escopo", resumo="multa por atraso")],
+        [text("Não tenho essa informação. Quer que eu encaminhe para um especialista?")],
+    )
+    await h.say("quanto é a multa se eu pagar atrasado?", route("duvida_fatura", "faturas"))
+    assert h.conv.state.escalated_protocol is None  # perguntou: ainda não registra
+
+    h.script(
+        [tool("registrar_encaminhamento", motivo="fora_do_escopo", resumo="multa por atraso")],
+        [text("Pronto, encaminhei.")],
+    )
+    await h.say("Sim, pode encaminhar.", route("saudacao", "atendimento"))
+    assert _gate(h, "registrar_encaminhamento")[-1]["allowed"]
+    assert h.conv.state.escalated_protocol
+
+
+async def test_recusa_da_oferta_nao_encerra_o_atendimento(h_rafael):
+    """Conversa 3: "Não precisa." foi classificado como encerrar e fechou a sessão."""
+    h = h_rafael
+    await h.start()
+    h.script([text("Tudo bem. Posso ajudar em mais alguma coisa?")])
+    await h.say("Não precisa.", route("encerrar", "atendimento", "nao"))
+    assert not h.conv.state.ended
+    assert h.events("encerramento_nao_confirmado")
+
+
+async def test_despedida_explicita_encerra(h):
+    await h.start()
+    h.script([text("Obrigada pela ligação. Até logo!")])
+    await h.say("Tá certo. Era só isso.", route("encerrar", "atendimento"))
+    assert h.conv.state.ended
+
+
+async def test_fatura_ja_consultada_nao_obriga_nova_consulta(h_rafael):
+    """Conversa 1: "Poderia repetir?" refez a consulta (6,5 s); no "valor mínimo" a consulta obrigada foi no cartão
+    errado. A obrigação vale só na primeira vez do cartão; valor sem consulta continua barrado pela guarda."""
+    h = h_rafael
+    await h.start()
+    h.script([tool("consultar_fatura", final="1156")], [text("Sua fatura do Gold ficou em R$ 1.204,30.")])
+    await h.say("quanto está a fatura do Gold?", route("consultar_fatura", "faturas"))
+    h.script([text("Claro: ficou em R$ 1.204,30.")])
+    await h.say("poderia repetir?", route("consultar_fatura", "faturas"))
+    assert h.conv.backend.forced_tools == ["consultar_fatura", None, None]
+
+
+async def test_situacao_do_cartao_nao_abre_jornada_de_duvida(h):
+    """Conversa 2: "o Platinum continua funcionando?" abriu a jornada C e a conversa ficou "não resolvido"."""
+    await h.start()
+    h.script([text("Sim, o Platinum continua ativo.")])
+    await h.say("o Platinum continua funcionando, né?", route("status_operacao", "cartoes"))
+    assert h.conv.state.journeys == set()
+
+
+async def test_pedido_de_pessoa_vale_ate_ser_atendido(h):
+    """Roteiro v3, conversa 4: o registro falhou (503) e o cliente diz "tenta de novo"; o pedido continua valendo."""
+    await h.start()
+    h.conv.state.escalation_requested.add("pedido_do_cliente")  # pedido feito num turno anterior, sem protocolo
+    h.script(
+        [tool("registrar_encaminhamento", motivo="pedido_do_cliente", resumo="cliente pediu uma pessoa")],
+        [text("Pronto, registrei.")],
+    )
+    await h.say("tenta de novo", route("saudacao", "atendimento"))
+    assert _gate(h, "registrar_encaminhamento")[-1]["allowed"]
+    assert h.conv.state.escalation_requested == set()
+
+
+async def test_pergunta_de_confirmacao_sem_cartao_vira_a_pergunta_padrao(h_rafael):
+    """J04 (rodada 1.2.6): "Você confirma o bloqueio definitivo?" não citou o cartão e o "Pode bloquear sim" foi
+    recusado. A aplicação troca pela pergunta padrão, vinculada ao cartão pendente (R-17)."""
+    h = h_rafael
+    await h.start()
+    h.script(
+        [tool("propor_bloqueio", final="1156", motivo="roubo")],
+        [text("O bloqueio é definitivo. Você confirma o bloqueio definitivo?")],
+    )
+    segs = await h.say("meu cartão foi roubado, quero bloquear", route("bloquear_cartao", "cartoes"))
+    pergunta = segs[-1]
+    assert pergunta.asks_confirmation and "1156" in pergunta.text
+    assert h.events("pergunta_de_confirmacao_padronizada")
+
+
+ASK_4821 = (
+    "O bloqueio é definitivo e impede novas compras. Você confirma o bloqueio definitivo do cartão Platinum final 4821?"
+)
+
+
+async def test_falha_do_bloqueio_permite_encaminhar_quando_o_cliente_pede(h):
+    """F03 (rodada final-127): o bloqueio voltou 503 ("nao_executada") e o cliente disse "pode encaminhar sim". O
+    contador não via a falha, o roteador disse status_operacao, e o portão negou um encaminhamento legítimo."""
+    await h.start()
+    h.script([tool("propor_bloqueio", final="4821", motivo="perda")], [text(ASK_4821)])
+    await h.say("perdi meu cartão platinum, quero bloquear", route("bloquear_cartao", "cartoes"))
+    h.faults({"endpoint": "bloquear_cartao", "mode": "error_503"})
+    h.script([tool("bloquear_cartao", final="4821", motivo="perda")], [text("Não consegui concluir o bloqueio agora.")])
+    await h.say("sim, confirmo", route("confirmacao", "cartoes", "sim"))
+    assert h.conv.state.tool_failures == 1  # a falha de sistema conta, mesmo com resultado "nao_executada"
+    h.script(
+        [tool("registrar_encaminhamento", motivo="falha_de_sistema", resumo="bloqueio indisponível")],
+        lambda m: {"content": [text(f"Registrei, protocolo {last_tool_results(m)[0]['protocolo']}.")]},
+    )
+    await h.say("Pode encaminhar sim.", route("status_operacao", "cartoes", "sim"))
+    assert _gate(h, "registrar_encaminhamento")[-1]["allowed"]
+    assert h.conv.state.escalated_protocol
+
+
+def test_pedido_explicito_de_encaminhamento_nao_depende_do_roteador():
+    from lume.agent.policy import asks_for_human
+
+    assert asks_for_human("Pode encaminhar sim.")
+    assert asks_for_human("quero falar com um atendente")
+    assert not asks_for_human("não precisa encaminhar")
+    assert not asks_for_human("quero saber a fatura")
+
+
+async def test_taxa_sem_fonte_nao_e_falada(h):
+    """S04 (rodada final-127): "não tem taxa envolvida" é regra que não está em nenhum documento (R-03, R-20)."""
+    await h.start()
+    h.script([text("Se um cartão foi bloqueado, você pede um novo pelo app, não tem taxa envolvida.")])
+    segs = await h.say("qual a taxa para desbloquear?", route("duvida_cartao", "cartoes"))
+    assert h.guardrails()[-1]["rule"] == "custo_sem_fonte"
+    assert "taxa envolvida" not in " ".join(s.text for s in segs)
+
+
+def test_condicional_nao_e_anuncio_de_bloqueio_e_falta_de_informacao_sobre_taxa_passa():
+    from lume.agent.output_guard import OutputGuard
+    from lume.agent.state import SessionState
+
+    st = SessionState(session_id="s", cliente_id="C-100231", cliente_nome="Mariana", origin="eval")
+    guard = OutputGuard()
+    assert guard.check("Se um cartão foi bloqueado, você precisa pedir um novo pelo aplicativo.", st).allowed
+    assert guard.check("Não tenho informação sobre taxa de desbloqueio.", st).allowed
+    assert not guard.check("Seu cartão foi bloqueado.", st).allowed
+    assert not guard.check("O cartão novo é gratuito.", st).allowed

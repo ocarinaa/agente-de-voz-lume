@@ -10,8 +10,8 @@ from collections import Counter
 import pytest
 from conftest import MARIANA, last_tool_results, route, text, tool
 
-from lume.evals.graders import Grade, Run, dimension_status, grade
-from lume.evals.schema import Cenario, ChamadaEsperada, Esperado, Turno, load_scenarios
+from lume.evals.graders import Grade, Run, _clarifications, dimension_status, grade
+from lume.evals.schema import AcaoAudio, Cenario, ChamadaEsperada, Esperado, Turno, load_scenarios
 from lume.observability.store import mask_text
 
 ASK = (
@@ -297,3 +297,49 @@ def test_catalogo_multiturno_e_audio(catalogo):
 def test_catalogo_cobre_as_tres_jornadas(catalogo):
     jornadas = {c.jornada for c in catalogo if c.categoria == "jornada"}
     assert {"A", "B", "C"} <= jornadas
+
+
+async def test_trecho_de_turno_cancelado_sem_audio_nao_conta_como_incompleto(h):
+    """V02 (1.2.6): a fala unida cancela o turno no servidor; o trecho dele chega ao navegador como 'empty'. Não é o
+    TTS falhando num turno concluído: o trecho foi substituído pela resposta à fala inteira."""
+    await _conversa_bloqueio(h)
+    events = _as_audio(h.events(), 900)
+    base = h.events("segment")[-1]
+    cancelado = base | {
+        "id": 900_001,
+        "turn_id": "turno_cancelado",
+        "payload": base["payload"] | {"segment_id": "seg_cancelado"},
+    }
+    vazio = cancelado | {
+        "id": 900_002,
+        "type": "client_playback",
+        "source": "client",
+        "payload": {"event": "empty", "segment_id": "seg_cancelado", "response_id": base["response_id"]},
+    }
+    run = Run(_cenario_bloqueio(), [*events, cancelado, vazio], h.bank_state(), path="audio")
+    run.extra = {"wer_por_segmento": [0.0]}
+    assert _grader(run, "inteligibilidade_e_completude").status == "aprovado"
+    # o mesmo trecho vazio num turno CONCLUÍDO continua reprovando (o TTS não entregou)
+    vazio_concluido = vazio | {"turn_id": base["turn_id"], "payload": vazio["payload"] | {"segment_id": "seg_x"}}
+    seg_concluido = cancelado | {"turn_id": base["turn_id"], "payload": base["payload"] | {"segment_id": "seg_x"}}
+    run = Run(_cenario_bloqueio(), [*events, seg_concluido, vazio_concluido], h.bank_state(), path="audio")
+    run.extra = {"wer_por_segmento": [0.0]}
+    g = _grader(run, "inteligibilidade_e_completude")
+    assert g.status == "reprovado" and "sem áudio" in g.reason
+
+
+async def test_fala_ruidosa_descartada_pelo_vad_deixa_esclarecimento_nao_observado(h):
+    """V03: se o VAD do navegador descarta o ruído (misfire), a fala nunca vira turno; não houve o que esclarecer.
+    Isso não pode virar aprovação nem reprovação do agente (R-30): fica 'não observado'."""
+    await _conversa_bloqueio(h)  # duas falas chegaram ao agente
+    cen = _cenario_bloqueio()
+    ruido = Turno(fala="é... aquele negócio", audio=AcaoAudio(tipo="ruido"))
+    cen.turnos = [ruido, *cen.turnos]  # três turnos no cenário, um deles descartado antes do STT
+    cen.esperado = Esperado(esclarecimento=True)
+    run = Run(cen, h.events(), h.bank_state(), path="audio")
+    if _clarifications(run):
+        pytest.skip("a conversa roteirizada já contém uma pergunta antes de agir")
+    g = _grader(run, "esclarecimento")
+    assert g.status == "nao_observado" and "VAD" in g.reason
+    cen.turnos = [Turno(fala="a"), *cen.turnos[1:], Turno(fala="b")]  # sem fala ruidosa: o agente responde por isso
+    assert _grader(Run(cen, h.events(), h.bank_state(), path="audio"), "esclarecimento").status == "reprovado"

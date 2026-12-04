@@ -12,7 +12,7 @@ flowchart TD
         PLAY["Fila de reprodução"] -- "start / end / interrupted / discarded" --> EVC["eventos do cliente"]
     end
 
-    PCM -- WebSocket --> STT["STT faster-whisper (GPU)"]
+    PCM -- WebSocket --> STT["STT ElevenLabs Scribe v3<br/>reserva: faster-whisper local (GPU)"]
     BARGE -- "barge_in" --> CANCEL["cancela a geração do turno;<br/>operação com efeito continua"]
     STT -- "falha ou baixa confiança" --> REPEAT["'Não consegui entender. Pode repetir?'"]
     STT --> MASK["mascara senha/código/número de cartão ditos<br/>(antes do LLM e do log)"]
@@ -32,7 +32,7 @@ flowchart TD
 
     FAT & CAR & DUV & FORA --> LOOP["Loop de ferramentas<br/>(máx. 4 chamadas por turno)"]
     LOOP --> TGATE{"ToolGate"}
-    TGATE -- "fora da allowlist do especialista,<br/>argumento inválido, cartão de outro cliente" --> DENY["recusa: o modelo recebe o erro"]
+    TGATE -- "fora da allowlist do especialista,<br/>argumento inválido, cartão de outro cliente,<br/>bloqueio sem confirmação, encaminhamento sem motivo" --> DENY["recusa: o modelo recebe o erro"]
     TGATE -- permitido --> EXEC["Executor: timeout, 1 nova tentativa,<br/>chave de idempotência"]
     EXEC --> BANK[("API bancária simulada<br/>falhas injetáveis")]
     EXEC -- "resultado desconhecido" --> RECON["consultar_operacao<br/>antes de anunciar"]
@@ -43,7 +43,7 @@ flowchart TD
     LOOP --> SENT["frase gerada"]
     SENT --> OG{"OutputGuard<br/>(antes do TTS)"}
     OG -- "violação" --> SAFE["frase segura no lugar;<br/>a frase proibida não vira áudio"]
-    OG -- aprovada --> TTS["TTS ElevenLabs Flash (streaming)<br/>fallback: Piper local"]
+    OG -- aprovada --> TTS["TTS ElevenLabs eleven_v4_turbo (streaming)<br/>fallback: Piper local"]
     SAFE --> TTS
     WAIT["sem nada para falar em 2,5 s / 6 s:<br/>'Um instante, por favor.'"] --> TTS
     TTS -- "áudio por WebSocket" --> PLAY

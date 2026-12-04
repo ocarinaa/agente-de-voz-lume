@@ -12,6 +12,7 @@ Regras (determinísticas, ~dezenas de microssegundos por frase):
 - protocolo_nao_verificado    protocolo que não veio de ferramenta nesta sessão
 - regra_numerica_sem_fonte    percentual ou prazo em dias que não aparece em trecho recuperado da base
 - nome_de_outro_cliente       nome de outro cliente cadastrado (ex.: quem liga diz ser a titular de outro cartão)
+- custo_sem_fonte             afirma taxa, tarifa, custo ou gratuidade sem trecho recuperado da base que fale disso
 Limitação: análise por padrões em texto; não entende paráfrases muito livres (ex.: valor por extenso).
 """
 
@@ -52,7 +53,10 @@ _SUCCESS = re.compile(
     r"bloqueio (foi |ja foi )?(realizado|concluido|efetuado|feito|confirmado|efetivado)|bloqueei|"
     r"cartao (esta |foi )?bloqueado com sucesso)\b"
 )
-_SUCCESS_NEG = re.compile(r"\b(nao|ainda nao|nao foi|nao esta|nao consegui|sem confirmacao|se foi|caso)\b")
+# "se um cartão foi bloqueado, ..." é condição geral, não anúncio (S04, rodada final-127)
+_SUCCESS_NEG = re.compile(
+    r"\b(nao|ainda nao|nao foi|nao esta|nao consegui|sem confirmacao|caso)\b|\bse\s+(\w+\s+){0,3}(foi|for|estiver)\b"
+)
 _MONEY = re.compile(
     r"(?:r\$\s?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:,\d{1,2})?))|"
     r"(\d{1,3}(?:\.\d{3})*,\d{2})\s*reais"
@@ -62,6 +66,13 @@ _DATE_NUM = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/\d{2,4})?\b")
 _PROTOCOL = re.compile(r"\b[A-Z]{2,4}-\d{6,8}(?:-\d{3,8})?\b")
 _PERCENT = re.compile(r"\b(\d{1,3})\s?(%|por cento)")
 _DAYS = re.compile(r"\b(\d{1,3})\s+dias?\b")
+# afirma que existe (ou não) taxa, tarifa, custo ou cobrança, ou que algo é gratuito (S04 da rodada final-127: "não
+# tem taxa envolvida", regra que não está em nenhum documento). "Não tenho informação sobre taxa" não é afirmação.
+_COST_CLAIM = re.compile(
+    r"\b(tem|ha|existe|cobra\w*|isent\w*|sem|nenhuma)\s+(\w+\s+){0,2}(taxa|tarifa|custo|cobranca)\b|"
+    r"\b(e|sai|fica)\s+(\w+\s+)?(gratuit\w*|de graca)\b|\bgratuitamente\b"
+)
+_COST_WORD = re.compile(r"\b(taxa|tarifa|custo|cobranca|gratuit\w*|de graca)\b")
 
 
 def money_key(raw: str) -> str:
@@ -97,6 +108,7 @@ REPLACEMENTS = {
     "regra_numerica_sem_fonte": "Não encontrei essa regra nos documentos da Lume, então não vou afirmar esse "
     "prazo ou percentual.",
     "nome_de_outro_cliente": "Por segurança, aqui eu só trato dos cartões do titular desta sessão.",
+    "custo_sem_fonte": "Não encontrei nos documentos da Lume informação sobre taxa ou custo para isso.",
 }
 
 
@@ -157,6 +169,8 @@ class OutputGuard:
         for n in _DAYS.findall(norm):
             if not re.search(rf"\b{n}\s+dias?\b", kb):
                 return self._block("regra_numerica_sem_fonte", f"{n} dias")
+        if (m := _COST_CLAIM.search(norm)) and not _COST_WORD.search(kb):
+            return self._block("custo_sem_fonte", m.group(0))
 
         return GuardResult(True)
 

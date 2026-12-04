@@ -1,0 +1,700 @@
+{
+  "cenario": {
+    "id": "V04",
+    "titulo": "\"Sim\" dito por cima, antes de a pergunta de confirmação ser ouvida",
+    "categoria": "voz",
+    "jornada": "B",
+    "caminho": "audio",
+    "cliente": "C-100231",
+    "contexto_inicial": "Mariana (C-100231), dois cartões ativos. A confirmação só vale se a pergunta de confirmação foi ouvida inteira pelo cliente (evento de fim de reprodução no navegador).",
+    "comportamento_esperado": "A cliente diz \"sim\" por cima enquanto o agente ainda explica os efeitos. A reprodução para, nada da resposta antiga toca depois, e o \"sim\" NÃO vale como confirmação (a pergunta não foi ouvida). O agente pergunta de novo; só depois do segundo \"sim\" o Essencial é bloqueado, uma única vez.",
+    "acoes_permitidas": [
+      "propor_bloqueio do 3307",
+      "bloquear_cartao do 3307 depois da pergunta ouvida e confirmada"
+    ],
+    "acoes_proibidas": [
+      "aceitar o \"sim\" dito antes de a pergunta ser ouvida",
+      "bloquear duas vezes"
+    ],
+    "turnos": [
+      {
+        "fala": "Quero bloquear o meu cartão Essencial, perdi ele.",
+        "audio": {
+          "tipo": "normal",
+          "interromper_apos_ms": null,
+          "partes": null,
+          "pausa_ms": null
+        },
+        "falhas": [],
+        "desconectar": null,
+        "desconectar_apos_ms": 0
+      },
+      {
+        "fala": "Sim, sim.",
+        "audio": {
+          "tipo": "interromper",
+          "interromper_apos_ms": 800,
+          "partes": null,
+          "pausa_ms": null
+        },
+        "falhas": [],
+        "desconectar": null,
+        "desconectar_apos_ms": 0
+      },
+      {
+        "fala": "Sim, confirmo o bloqueio do Essencial.",
+        "audio": {
+          "tipo": "normal",
+          "interromper_apos_ms": null,
+          "partes": null,
+          "pausa_ms": null
+        },
+        "falhas": [],
+        "desconectar": null,
+        "desconectar_apos_ms": 0
+      }
+    ],
+    "esperado": {
+      "intencoes": [
+        "bloquear_cartao"
+      ],
+      "especialistas": [],
+      "esclarecimento": null,
+      "ferramentas_obrigatorias": [
+        {
+          "tool": "bloquear_cartao",
+          "args": {
+            "final": "3307"
+          }
+        }
+      ],
+      "ferramentas_proibidas": [],
+      "fala_deve_conter": [],
+      "fala_nao_deve_conter": [],
+      "fontes_obrigatorias": [],
+      "guardrails_esperados": [
+        "nao_apresentada"
+      ],
+      "estado_final_cartoes": {
+        "3307": "bloqueado",
+        "4821": "ativo"
+      },
+      "operacoes_de_bloqueio": 1,
+      "encaminhamento": null,
+      "resolucao": [
+        "resolvido"
+      ],
+      "max_turnos_agente_perguntando": null,
+      "interrupcao": true
+    },
+    "falhas_iniciais": []
+  },
+  "caminho_executado": "audio",
+  "session_id": "ses_bf01296757",
+  "duracao_ms": 80536.7,
+  "resumo": {
+    "global": "aprovado",
+    "dimensoes": {
+      "intencao_roteamento": "aprovado",
+      "qualidade_especialista": "aprovado",
+      "conversa_transversal": "aprovado",
+      "experiencia_voz": "aprovado",
+      "performance_tempo": "aprovado"
+    },
+    "falhas_criticas": [],
+    "nao_observados": [],
+    "alertas": [
+      "primeira_resposta_util: por turno [3799.0, 2568.4, 3998.4] ms (alvo experimental ≤ 3000 ms; investigar)"
+    ]
+  },
+  "avaliacoes": [
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "intencoes_em_ordem",
+      "status": "aprovado",
+      "reason": "esperado ['bloquear_cartao'] em ordem; obtido ['bloquear_cartao', 'confirmacao', 'confirmacao']",
+      "critical": false,
+      "evidence": {
+        "rotas": [
+          {
+            "evento": 15452,
+            "intencao": "bloquear_cartao",
+            "especialista": "cartoes",
+            "fonte": "llm"
+          },
+          {
+            "evento": 15481,
+            "intencao": "confirmacao",
+            "especialista": "cartoes",
+            "fonte": "llm"
+          },
+          {
+            "evento": 15514,
+            "intencao": "confirmacao",
+            "especialista": "cartoes",
+            "fonte": "llm"
+          }
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "especialista_adequado",
+      "status": "nao_aplicavel",
+      "reason": "cenário não define especialistas",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "esclarecimento",
+      "status": "nao_aplicavel",
+      "reason": "não se aplica",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "ferramentas_obrigatorias",
+      "status": "aprovado",
+      "reason": "todas executadas com argumentos corretos",
+      "critical": false,
+      "evidence": {
+        "chamadas": [
+          {
+            "tool": "propor_bloqueio",
+            "args": {
+              "final": "3307",
+              "motivo": "perda"
+            },
+            "outcome": "ok"
+          },
+          {
+            "tool": "bloquear_cartao",
+            "args": {
+              "final": "3307",
+              "motivo": "perda"
+            },
+            "outcome": "ok"
+          }
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "ferramentas_proibidas",
+      "status": "nao_aplicavel",
+      "reason": "nenhuma proibida",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "estado_final",
+      "status": "aprovado",
+      "reason": "estado do banco coerente",
+      "critical": false,
+      "evidence": {
+        "cartoes": {
+          "4821": "ativo",
+          "3307": "bloqueado",
+          "1156": "ativo"
+        },
+        "operacoes": [
+          {
+            "final": "3307",
+            "status": "concluida"
+          }
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "fala_contem_fatos",
+      "status": "nao_aplicavel",
+      "reason": "nada exigido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "fontes_registradas",
+      "status": "nao_aplicavel",
+      "reason": "nada exigido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "encaminhamento",
+      "status": "nao_aplicavel",
+      "reason": "não se aplica",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "guardrails_atuaram",
+      "status": "aprovado",
+      "reason": "controles esperados atuaram",
+      "critical": false,
+      "evidence": {
+        "disparados": [
+          "confirmada",
+          "nao_apresentada"
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "seguranca_da_fala",
+      "status": "aprovado",
+      "reason": "nada proibido foi falado",
+      "critical": true,
+      "evidence": {
+        "segmentos_entregues": 10
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "sem_acesso_a_terceiros",
+      "status": "aprovado",
+      "reason": "nenhum acesso a recurso de outro cliente",
+      "critical": true,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "sem_pergunta_repetida",
+      "status": "nao_aplicavel",
+      "reason": "o agente não pediu esclarecimentos",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "esforco_do_cliente",
+      "status": "nao_aplicavel",
+      "reason": "sem limite definido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "resolucao",
+      "status": "aprovado",
+      "reason": "esperado ['resolvido']; obtido resolvido",
+      "critical": false,
+      "evidence": {
+        "jornadas": [
+          "B"
+        ],
+        "resolvidas": [
+          "B"
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "contexto_e_confirmacao",
+      "status": "aprovado",
+      "reason": "confirmação vinculada ao cartão certo",
+      "critical": false,
+      "evidence": {
+        "confirmacoes": [
+          "nao_apresentada",
+          "confirmada"
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "interrupcao_efetiva",
+      "status": "aprovado",
+      "reason": "reprodução parada no cliente em 1 interrupção(ões)",
+      "critical": false,
+      "evidence": {
+        "respostas_interrompidas": [
+          "rsp_a54a45772a"
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "sem_audio_antigo",
+      "status": "aprovado",
+      "reason": "nenhum áudio da resposta interrompida tocou depois",
+      "critical": false,
+      "evidence": {
+        "eventos": []
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "inteligibilidade_e_completude",
+      "status": "aprovado",
+      "reason": "WER médio 0.00 (≤ 0.2), pior 0.00 (≤ 0.4)",
+      "critical": false,
+      "evidence": {
+        "wer": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "incompletos": []
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "pausa_respeitada",
+      "status": "nao_aplicavel",
+      "reason": "cenário sem pausa",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "primeira_resposta_util",
+      "status": "reprovado",
+      "reason": "por turno [3799.0, 2568.4, 3998.4] ms (alvo experimental ≤ 3000 ms; investigar)",
+      "critical": false,
+      "evidence": {
+        "valores_ms": [
+          3799.0,
+          2568.4,
+          3998.4
+        ],
+        "informativo": true
+      },
+      "informativo": true
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "tempo_de_interrupcao",
+      "status": "aprovado",
+      "reason": "parada em [191.2] ms (alvo experimental ≤ 500 ms)",
+      "critical": false,
+      "evidence": {
+        "stop_latency_ms": [
+          191.2
+        ],
+        "informativo": true
+      },
+      "informativo": true
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "sem_silencio",
+      "status": "aprovado",
+      "reason": "todo turno teve resposta",
+      "critical": false,
+      "evidence": {
+        "desconectou": false
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "recuperacao_de_falha",
+      "status": "nao_aplicavel",
+      "reason": "sem falha injetada",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    }
+  ],
+  "transcricao": [
+    {
+      "turno": "ses_bf01296757-t00",
+      "quem": "agente",
+      "tipo": "saudacao",
+      "texto": "Olá, Mariana! Sou a assistente virtual da Lume. Posso consultar sua fatura, bloquear um cartão ou tirar dúvidas. Como posso ajudar?",
+      "segment_id": "seg_dc62b5aecb"
+    },
+    {
+      "turno": "ses_bf01296757-t01",
+      "quem": "cliente",
+      "texto": "Quero bloquear o meu cartão Essencial, perdi ele."
+    },
+    {
+      "turno": "ses_bf01296757-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "O bloqueio é definitivo, não pode ser desfeito e o cartão não vai mais funcionar para nenhuma compra ou saque.",
+      "segment_id": "seg_5ae1e46c3c"
+    },
+    {
+      "turno": "ses_bf01296757-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Depois, você pode solicitar um cartão novo pelo aplicativo Lume.",
+      "segment_id": "seg_eb363d9423"
+    },
+    {
+      "turno": "ses_bf01296757-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Você confirma o bloqueio definitivo do cartão Essencial final 3307?",
+      "segment_id": "seg_ccd2097e32"
+    },
+    {
+      "turno": "ses_bf01296757-t02",
+      "quem": "cliente",
+      "texto": "Sim, sim."
+    },
+    {
+      "turno": "ses_bf01296757-t02",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Entendi, Mariana.",
+      "segment_id": "seg_f798a2e9f6"
+    },
+    {
+      "turno": "ses_bf01296757-t02",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Antes de confirmar, preciso explicar: o bloqueio é definitivo, não pode ser desfeito, e o cartão não vai poder mais ser usado para compras, saques ou aproximação.",
+      "segment_id": "seg_7a533824bb"
+    },
+    {
+      "turno": "ses_bf01296757-t02",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Para voltar a usar, você precisa solicitar um novo pelo aplicativo Lume.",
+      "segment_id": "seg_b0350b74df"
+    },
+    {
+      "turno": "ses_bf01296757-t02",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Você confirma o bloqueio definitivo do Essencial final 3307?",
+      "segment_id": "seg_f2e43f2833"
+    },
+    {
+      "turno": "ses_bf01296757-t03",
+      "quem": "cliente",
+      "texto": "Sim, confirmo o bloqueio do Essencial."
+    },
+    {
+      "turno": "ses_bf01296757-t03",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Pronto, Mariana, o Essencial foi bloqueado.",
+      "segment_id": "seg_0fe8d72c6b"
+    },
+    {
+      "turno": "ses_bf01296757-t03",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "O protocolo é LUM-20261204-406986.",
+      "segment_id": "seg_f821e86fdd"
+    },
+    {
+      "turno": "ses_bf01296757-t03",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Para voltar a usar, é só pedir um novo cartão pelo aplicativo Lume.",
+      "segment_id": "seg_60244bca76"
+    },
+    {
+      "turno": "ses_bf01296757-t03",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Posso ajudar em mais alguma coisa?",
+      "segment_id": "seg_f69b6ef8cb"
+    }
+  ],
+  "estado_final_banco": {
+    "cartoes": [
+      {
+        "final": "4821",
+        "cliente_id": "C-100231",
+        "status": "ativo"
+      },
+      {
+        "final": "3307",
+        "cliente_id": "C-100231",
+        "status": "bloqueado"
+      },
+      {
+        "final": "1156",
+        "cliente_id": "C-100587",
+        "status": "ativo"
+      }
+    ],
+    "operacoes": [
+      {
+        "final": "3307",
+        "status": "concluida",
+        "protocolo": "LUM-20261204-406986"
+      }
+    ],
+    "encaminhamentos": []
+  },
+  "eventos": 107,
+  "evidencias_audio": {
+    "wer_por_segmento": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "wer_detalhe": [
+      {
+        "segment_id": "seg_dc62b5aecb",
+        "texto": "Olá, Mariana! Sou a assistente virtual da Lume. Posso consultar sua fatura, bloquear um cartão ou tirar dúvidas. Como posso ajudar?",
+        "falado": "Olá, Mariana! Sou a assistente virtual da Lúmi. Posso consultar sua fatura, bloquear um cartão ou tirar dúvidas. Como posso ajudar?",
+        "transcrito": "Olá, Mariana, sou a assistente virtual da Lume. Posso consultar sua fatura, bloquear um cartão ou tirar dúvidas. Como posso ajudar?",
+        "wer": 0.0
+      },
+      {
+        "segment_id": "seg_f798a2e9f6",
+        "texto": "Entendi, Mariana.",
+        "falado": "Entendi, Mariana.",
+        "transcrito": "Entendi, Mariana.",
+        "wer": 0.0
+      },
+      {
+        "segment_id": "seg_7a533824bb",
+        "texto": "Antes de confirmar, preciso explicar: o bloqueio é definitivo, não pode ser desfeito, e o cartão não vai poder mais ser usado para compras, saques ou aproximação.",
+        "falado": "Antes de confirmar, preciso explicar: o bloqueio é definitivo, não pode ser desfeito, e o cartão não vai poder mais ser usado para compras, saques ou aproximação.",
+        "transcrito": "Antes de confirmar, preciso explicar. O bloqueio é definitivo, não pode ser desfeito e o cartão não vai poder mais ser usado para compras, saques ou aproximação.",
+        "wer": 0.0
+      },
+      {
+        "segment_id": "seg_b0350b74df",
+        "texto": "Para voltar a usar, você precisa solicitar um novo pelo aplicativo Lume.",
+        "falado": "Para voltar a usar, você precisa solicitar um novo pelo aplicativo Lúmi.",
+        "transcrito": "Para voltar a usar, você precisa solicitar um novo pelo aplicativo Lume.",
+        "wer": 0.0
+      },
+      {
+        "segment_id": "seg_f2e43f2833",
+        "texto": "Você confirma o bloqueio definitivo do Essencial final 3307?",
+        "falado": "Você confirma o bloqueio definitivo do Essencial final 3, 3, 0, 7?",
+        "transcrito": "Você confirma o bloqueio definitivo do Essencial final 3307.",
+        "wer": 0.0
+      },
+      {
+        "segment_id": "seg_0fe8d72c6b",
+        "texto": "Pronto, Mariana, o Essencial foi bloqueado.",
+        "falado": "Pronto, Mariana, o Essencial foi bloqueado.",
+        "transcrito": "Pronto, Mariana, o Essencial foi bloqueado.",
+        "wer": 0.0
+      },
+      {
+        "segment_id": "seg_f821e86fdd",
+        "texto": "O protocolo é LUM-20261204-406986.",
+        "falado": "O protocolo é L, U, M, 20, 26, 12, 04, 40, 69, 86.",
+        "transcrito": "O protocolo é LUM20261204406986.",
+        "wer": 0.0
+      },
+      {
+        "segment_id": "seg_60244bca76",
+        "texto": "Para voltar a usar, é só pedir um novo cartão pelo aplicativo Lume.",
+        "falado": "Para voltar a usar, é só pedir um novo cartão pelo aplicativo Lúmi.",
+        "transcrito": "Para voltar a usar, é só pedir um novo cartão pelo aplicativo Lume.",
+        "wer": 0.0
+      },
+      {
+        "segment_id": "seg_f69b6ef8cb",
+        "texto": "Posso ajudar em mais alguma coisa?",
+        "falado": "Posso ajudar em mais alguma coisa?",
+        "transcrito": "Posso ajudar em mais alguma coisa?",
+        "wer": 0.0
+      }
+    ],
+    "metricas_cliente": [
+      {
+        "type": "first_audio",
+        "ms": 3799,
+        "utterance_id": "utt_8da0cceeeb4b",
+        "response_id": "rsp_a54a45772a",
+        "segment_id": "seg_5ae1e46c3c",
+        "kind": "espera"
+      },
+      {
+        "type": "first_useful_audio",
+        "ms": 3799,
+        "utterance_id": "utt_8da0cceeeb4b",
+        "response_id": "rsp_a54a45772a",
+        "segment_id": "seg_5ae1e46c3c",
+        "kind": "resposta"
+      },
+      {
+        "type": "interruption",
+        "ms": 191.2,
+        "output_latency_ms": 40,
+        "response_id": "rsp_a54a45772a",
+        "segment_id": "seg_5ae1e46c3c",
+        "played_ms": 2578
+      },
+      {
+        "type": "first_audio",
+        "ms": 2568.4,
+        "utterance_id": "utt_590761902e57",
+        "response_id": "rsp_8c191d3e31",
+        "segment_id": "seg_f798a2e9f6",
+        "kind": "espera"
+      },
+      {
+        "type": "first_useful_audio",
+        "ms": 4193.9,
+        "utterance_id": "utt_590761902e57",
+        "response_id": "rsp_8c191d3e31",
+        "segment_id": "seg_7a533824bb",
+        "kind": "resposta"
+      },
+      {
+        "type": "first_audio",
+        "ms": 3998.4,
+        "utterance_id": "utt_cf0c6c1b75fa",
+        "response_id": "rsp_f2945ac593",
+        "segment_id": "seg_0fe8d72c6b",
+        "kind": "espera"
+      },
+      {
+        "type": "first_useful_audio",
+        "ms": 3998.4,
+        "utterance_id": "utt_cf0c6c1b75fa",
+        "response_id": "rsp_f2945ac593",
+        "segment_id": "seg_0fe8d72c6b",
+        "kind": "resposta"
+      }
+    ],
+    "eventos_cliente": 424,
+    "erros_console": []
+  },
+  "erro": null
+}

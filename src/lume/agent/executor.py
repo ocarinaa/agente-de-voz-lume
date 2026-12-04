@@ -25,6 +25,9 @@ LOCAL_TOOLS = {"propor_bloqueio", "buscar_conhecimento"}  # executadas na aplica
 class ToolExecutor:
     def __init__(self, bank: BankClient, kb: KnowledgeBase, emit: Emit) -> None:
         self.bank, self.kb, self.emit = bank, kb, emit
+        # alguma chamada à API desta execução falhou por sistema (indisponível, timeout ou resultado desconhecido):
+        # vira motivo válido de encaminhamento (falha_de_sistema), mesmo que o resultado final seja "nao_executada"
+        self.system_failure = False
 
     async def run(self, st: SessionState, name: str, args: Any, card: Card | None) -> tuple[dict, bool]:
         """Retorna (resultado para o modelo, is_error)."""
@@ -47,6 +50,8 @@ class ToolExecutor:
         return result, is_error
 
     def _log(self, name: str, args: dict, out: ToolOutcome, extra: dict | None = None) -> None:
+        if out.status in ("indisponivel", "timeout", "desconhecido"):
+            self.system_failure = True
         self.emit(
             "tool_call",
             {
@@ -137,6 +142,7 @@ class ToolExecutor:
             st.ledger.money.add(money_key(d["pagamento_minimo_formatado"]))
         st.ledger.dates.update({d["vencimento"], d["fechamento"]})
         st.journeys_resolved.add("A")
+        st.faturas_consultadas.add(card.final)
         return {
             "produto": d["produto"],
             "final": d["final"],
@@ -304,6 +310,7 @@ class ToolExecutor:
         protocolo = (out.data or {}).get("protocolo")
         st.escalated_protocol = protocolo
         st.escalations[args.motivo] = protocolo
+        st.escalation_requested.discard(args.motivo)
         st.ledger.protocols.add(protocolo)
         for c in kb.trechos:
             st.ledger.kb_text.append(c.text)

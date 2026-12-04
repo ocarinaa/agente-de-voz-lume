@@ -25,7 +25,16 @@ from lume.agent.bank_client import BankClient
 from lume.agent.executor import ToolExecutor
 from lume.agent.llm import LLMBackend
 from lume.agent.output_guard import OutputGuard, SentenceSplitter
-from lume.agent.policy import ConfirmationGate, ToolGate, TurnBudget, asks_confirmation, mentioned_cards
+from lume.agent.policy import (
+    ConfirmationGate,
+    ToolGate,
+    TurnBudget,
+    asks_confirmation,
+    asks_for_human,
+    is_plain_yes,
+    mentioned_cards,
+    standard_confirmation_question,
+)
 from lume.agent.prompts import ROUTER, ROUTER_SCHEMA, SPECIALIST_PROMPTS
 from lume.agent.state import CLIENT_NAMES, Card, SessionState
 from lume.agent.tools import TOOLS, tool_definitions
@@ -47,13 +56,19 @@ INTENT_TO_JOURNEY = {
     "duvida_cartao": "C",
     "bloquear_cartao": "B",
     "confirmacao": "B",
-    "status_operacao": "B",
+    # status_operacao ("o Platinum continua funcionando?") é consulta ao estado: não abre jornada nova
     "encaminhamento_humano": "encaminhamento",
     "fora_do_escopo": "encaminhamento",
 }
 # com bloqueio pendente, estas intenções são mudança de assunto (não resposta à confirmação)
 UNCLEAR_INTENTS = {"incompreensivel"}  # o que conta como tentativa de esclarecimento sem sucesso
 OTHER_SUBJECT_INTENTS = {"consultar_fatura", "duvida_fatura", "encaminhamento_humano", "fora_do_escopo"}
+# Encerrar fecha a sessão: só com despedida explícita na fala, não só porque o roteador disse (R-04, R-08).
+_EXPLICIT_CLOSE = re.compile(
+    r"\b(tchau|ate logo|ate mais|ate a proxima|encerr\w*|deslig\w*|finaliz\w*|so isso|era isso|mais nada|nada mais|"
+    r"por hoje|obrigad\w*|brigad\w*|valeu)\b"
+)
+_OFFER = re.compile(r"\bencaminh\w*")
 
 
 @dataclass
@@ -417,19 +432,38 @@ class Conversation:
                     specialist = "atendimento"
                 if route["fala_incompleta"]:
                     notes.append("A fala parece incompleta: não aja ainda; peça ao cliente para completar.")
+                if route["intencao"] == "encerrar" and not _EXPLICIT_CLOSE.search(normalize(utterance)):
+                    # Conversa 3 (04/12): "Não precisa." encerrou o atendimento.
+                    self.emit("encerramento_nao_confirmado", {"motivo": "sem_despedida_explicita"})
+                    route["intencao"] = "saudacao"
+                    notes.append(
+                        "O cliente não se despediu: não encerre nem se despeça. Responda e pergunte se pode ajudar "
+                        "em mais alguma coisa."
+                    )
                 if route["intencao"] == "encerrar":
                     notes.append("O cliente quer encerrar: despeça-se em uma frase.")
+
+                # 4b. encaminhamento (R-08, R-18): a aplicação diz quais motivos têm evidência neste turno; o ToolGate
+                # recusa os demais. Conversas 1 e 3 (04/12): o modelo encaminhava sem pedido e sem esperar o "sim".
+                st.escalation_motives = self._escalation_motives(route, utterance)
 
                 # 5. especialista
                 turn_msgs.append(self._user_msg(utterance, notes))
                 # Fidelidade (R-01, R-20): dado de fatura com cartão identificado só sai de consultar_fatura. A
                 # aplicação exige a ferramenta na primeira chamada; o modelo escolhe os argumentos e a política valida.
+                # Só na primeira vez de cada cartão: depois o dado já está na conversa e repetir a consulta só atrasa
+                # (conversa 1 de 04/12: "pode repetir?" refez a consulta; no "valor mínimo" o modelo, obrigado a
+                # consultar, escolheu o cartão errado). Valor sem consulta continua barrado pela guarda de saída.
                 force = None
+                target = (cited & own and next(iter(cited & own)) if len(cited & own) == 1 else None) or (
+                    st.cards[0].final if len(st.cards) == 1 else st.focus_final
+                )
                 if (
                     route["intencao"] == "consultar_fatura"
                     and specialist == "faturas"
                     and not route["fala_incompleta"]
-                    and (len(st.cards) == 1 or st.focus_final)
+                    and target
+                    and target not in st.faturas_consultadas
                 ):
                     force = "consultar_fatura"
                     self.emit("tool_required", {"tool": force, "motivo": "dado_de_fatura"})
@@ -447,6 +481,25 @@ class Conversation:
                 self._turn_trace = (None, None)
                 if st.ended:
                     await self.end("cliente_encerrou")
+
+    def _escalation_motives(self, route: dict, utterance: str) -> set[str]:
+        st = self.state
+        motives: set[str] = set()
+        if route["intencao"] == "encaminhamento_humano" or asks_for_human(utterance):
+            motives.add("pedido_do_cliente")
+        if route["intencao"] == "fora_do_escopo":
+            motives.add("fora_do_escopo")
+        # Pedido explícito vale até ser atendido (ex.: o registro falhou e o cliente diz "tenta de novo").
+        st.escalation_requested |= motives
+        motives |= st.escalation_requested
+        if st.clarifications_in_row > self.s.max_clarifications:
+            motives.add("esclarecimento_sem_sucesso")
+        if st.tool_failures:
+            motives.add("falha_de_sistema")
+        last = next((_plain(m) for m in reversed(st.history) if m["role"] == "assistant"), "")
+        if "?" in last and _OFFER.search(normalize(last)) and is_plain_yes(utterance):
+            motives |= {"pedido_do_cliente", "fora_do_escopo", "falha_de_sistema"}  # aceitou a oferta
+        return motives
 
     async def _route(self, utterance: str) -> tuple[dict, float]:
         st = self.state
@@ -643,6 +696,8 @@ class Conversation:
                 self._wait_said = True
                 yield self._new_segment("Só um momento, estou verificando.", "espera")
             result, is_error = await (asyncio.shield(task) if TOOLS[name]["side_effect"] else task)
+            if executor.system_failure:  # F03 (1.2.7): o bloqueio recusado por 503 volta "nao_executada"
+                st.tool_failures += 1
         yield {
             "type": "tool_result",
             "tool_use_id": tu["id"],
@@ -667,7 +722,14 @@ class Conversation:
                 },
             )
             return self._new_segment(res.replacement or "", "substituicao_guardrail")
-        seg = self._new_segment(sentence, "espera", asks=asks_confirmation(sentence, self.state))
+        asks = asks_confirmation(sentence, self.state)
+        standard = None if asks else standard_confirmation_question(sentence, self.state)
+        if standard:
+            # J04 (rodada 1.2.6): "Você confirma o bloqueio definitivo?" sem o cartão não vale como pergunta
+            # vinculada; a aplicação usa a pergunta padrão, que cita o cartão pendente.
+            self.emit("pergunta_de_confirmacao_padronizada", {"frase_original": sentence})
+            sentence, asks = standard, True
+        seg = self._new_segment(sentence, "espera", asks=asks)
         seg.provisional = True  # _classify decide no fim da iteração: resposta, ou espera se vier ferramenta
         iter_segments.append(seg)
         return seg

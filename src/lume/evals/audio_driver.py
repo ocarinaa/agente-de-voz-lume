@@ -41,6 +41,7 @@ VOICE_PORT = 8765  # porta própria: não conflita com um servidor de voz "ao vi
 SERVER_START_TIMEOUT_S = 180  # o STT carrega o modelo na GPU ao subir
 TURN_TIMEOUT_S = 45  # fala -> resposta tocada por completo
 QUIET_WAIT_S = 8  # ruído/silêncio podem, corretamente, não gerar resposta
+SETTLE_S = 3.0  # depois do turno: espera uma continuação que vire fala unida (pausa longa)
 NOISE_SNR_DB = -3.0  # ruído mais forte que a fala: "áudio pouco claro"
 
 
@@ -202,10 +203,12 @@ class AudioDriver:
         if a.tipo == "silencio":
             await asyncio.sleep(QUIET_WAIT_S)
         elif a.tipo == "pausa":
-            parts = a.partes or [turno.fala]
-            for k, part in enumerate(parts):
-                await self._inject(page, await self._speech(part))
-                if k < len(parts) - 1:
+            # sintetiza todas as partes ANTES de falar: senão o tempo do Piper soma à pausa (V02 da rodada final-126:
+            # pausa de 1,2 s no YAML virou 3,6 s no navegador, e o agente respondeu no meio, como deveria)
+            audios = [await self._speech(part) for part in (a.partes or [turno.fala])]
+            for k, samples in enumerate(audios):
+                await self._inject(page, samples)
+                if k < len(audios) - 1:
                     await asyncio.sleep((a.pausa_ms or 0) / 1000)
         elif a.tipo == "ruido":
             await self._inject(page, _with_noise(await self._speech(turno.fala)))
@@ -249,7 +252,11 @@ class AudioDriver:
                 last = utts[-1]["turn_id"]
                 if any(e["turn_id"] == last for e in self.store.events(sid, ["turn_end"])):
                     await self._wait_idle(page, max(1.0, deadline - time.monotonic()))
-                    return
+                    # Fala com pausa longa: a continuação pode virar uma fala unida DEPOIS do fim do turno anterior
+                    # (V02, rodada 1.2.6). Só termina se nenhuma fala nova chegar na janela de assentamento.
+                    await asyncio.sleep(SETTLE_S)
+                    if len(self.store.events(sid, ["user_utterance"])) == len(utts):
+                        return
             await asyncio.sleep(0.1)
 
     async def _wait_session_ended(self, sid: str, timeout_s: float = 30.0) -> None:

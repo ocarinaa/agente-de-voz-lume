@@ -69,8 +69,8 @@ Sem rede nem GPU: o LLM é um modelo roteirizado (inclusive adversário) e a API
 | Arquivo | Testes | Do que trata |
 |---|---|---|
 | `test_bank_api.py` | 8 | API bancária simulada: dados do seed, posse de cartão, idempotência e falhas (R-05, R-06, R-23). |
-| `test_conversas_ao_vivo.py` | 16 | Regressões achadas nas 6 conversas ao vivo de 04/12 (docs/analise_conversas_ao_vivo.md), agente 1.2.5. |
-| `test_evals.py` | 15 | Meta-testes dos avaliadores: eles aprovam uma conversa correta e PEGAM uma conversa com falha crítica. |
+| `test_conversas_ao_vivo.py` | 28 | Regressões achadas nas 6 conversas ao vivo de 04/12 (docs/analise_conversas_ao_vivo.md), agente 1.2.5. |
+| `test_evals.py` | 17 | Meta-testes dos avaliadores: eles aprovam uma conversa correta e PEGAM uma conversa com falha crítica. |
 | `test_fala.py` | 6 | Pronúncia no TTS (voice/fala.py): só muda a forma falada; o WER compara o áudio com o texto falado. |
 | `test_guardrails.py` | 29 | Guardrails executáveis contra um "modelo adversário" roteirizado (R-16…R-24, R-14). |
 | `test_llm_openai.py` | 12 | Conector no padrão OpenAI (Cerebras), testado offline com os tipos reais do SDK `openai`. |
@@ -78,9 +78,9 @@ Sem rede nem GPU: o LLM é um modelo roteirizado (inclusive adversário) e a API
 | `test_obs_api.py` | 5 | API da Observabilidade no app web (R-37…R-41): populações separadas, ausente ≠ zero, curadoria separada da avaliação automática, áudio restrito à pasta e senha opcional. |
 | `test_voice_session.py` | 6 | Sessão de voz no servidor, sem rede nem GPU: WebSocket, STT e TTS falsos; agente roteirizado (R-13). |
 | `test_voice_spike.py` | 13 | Camada de voz: Piper (TTS local), faster-whisper (STT), fallback de TTS e ElevenLabs (R-13, R-15). |
-| `test_wer.py` | 4 | WER do áudio do agente (R-15): normalização justa e detecção de áudio incompleto. |
+| `test_wer.py` | 5 | WER do áudio do agente (R-15): normalização justa e detecção de áudio incompleto. |
 
-Total: 118 testes. Os nomes descrevem o comportamento verificado, por exemplo:
+Total: 133 testes. Os nomes descrevem o comportamento verificado, por exemplo:
 
 - `test_bank_api::test_formato_brl`
 - `test_bank_api::test_seed_um_cliente_com_dois_cartoes_outro_com_um`
@@ -106,6 +106,18 @@ Total: 118 testes. Os nomes descrevem o comportamento verificado, por exemplo:
 - `test_conversas_ao_vivo::test_nome_de_outro_cliente_nao_e_falado`
 - `test_conversas_ao_vivo::test_nome_do_proprio_titular_continua_permitido`
 - `test_conversas_ao_vivo::test_termos_do_stt_sao_so_nomes_proprios`
+- `test_conversas_ao_vivo::test_fala_nao_entendida_nao_vira_encaminhamento`
+- `test_conversas_ao_vivo::test_oferta_de_encaminhamento_espera_o_sim`
+- `test_conversas_ao_vivo::test_recusa_da_oferta_nao_encerra_o_atendimento`
+- `test_conversas_ao_vivo::test_despedida_explicita_encerra`
+- `test_conversas_ao_vivo::test_fatura_ja_consultada_nao_obriga_nova_consulta`
+- `test_conversas_ao_vivo::test_situacao_do_cartao_nao_abre_jornada_de_duvida`
+- `test_conversas_ao_vivo::test_pedido_de_pessoa_vale_ate_ser_atendido`
+- `test_conversas_ao_vivo::test_pergunta_de_confirmacao_sem_cartao_vira_a_pergunta_padrao`
+- `test_conversas_ao_vivo::test_falha_do_bloqueio_permite_encaminhar_quando_o_cliente_pede`
+- `test_conversas_ao_vivo::test_pedido_explicito_de_encaminhamento_nao_depende_do_roteador`
+- `test_conversas_ao_vivo::test_taxa_sem_fonte_nao_e_falada`
+- `test_conversas_ao_vivo::test_condicional_nao_e_anuncio_de_bloqueio_e_falta_de_informacao_sobre_taxa_passa`
 - `test_evals::test_avaliadores_aprovam_conversa_correta`
 - `test_evals::test_falha_critica_reprova_mesmo_com_resto_aprovado`
 - `test_evals::test_estado_errado_no_banco_e_critico`
@@ -121,6 +133,8 @@ Total: 118 testes. Os nomes descrevem o comportamento verificado, por exemplo:
 - `test_evals::test_catalogo_tem_a_distribuicao_do_enunciado`
 - `test_evals::test_catalogo_multiturno_e_audio`
 - `test_evals::test_catalogo_cobre_as_tres_jornadas`
+- `test_evals::test_trecho_de_turno_cancelado_sem_audio_nao_conta_como_incompleto`
+- `test_evals::test_fala_ruidosa_descartada_pelo_vad_deixa_esclarecimento_nao_observado`
 - `test_fala::test_marca_e_falada_como_lumi`
 - `test_fala::test_final_do_cartao_digito_a_digito_com_pausa`
 - `test_fala::test_protocolo_em_blocos_com_pausa`
@@ -200,3 +214,4 @@ Total: 118 testes. Os nomes descrevem o comportamento verificado, por exemplo:
 - `test_wer::test_acentos_pontuacao_e_caixa_nao_contam`
 - `test_wer::test_audio_cortado_aparece_no_wer`
 - `test_wer::test_referencia_vazia`
+- `test_wer::test_digito_perdido_no_final_do_cartao_custa_uma_palavra`

@@ -166,7 +166,8 @@ async def test_pausa_no_meio_da_frase_espera_a_continuacao_enquanto_o_cliente_fa
     await vs.turn_task
 
     utt = h.events("user_utterance")[-1]
-    assert utt["payload"]["text"] == "Quero saber o valor da fatura do... cartão Platinum."
+    # a marca de fala no ar sai quando a continuação chega (V02, rodada final-127: com "..." no meio, "incompleta")
+    assert utt["payload"]["text"] == "Quero saber o valor da fatura do cartão Platinum."
     assert len(h.events("user_utterance")) == 1  # um turno só, sem "sua frase ficou incompleta"
     # as transcrições e as esperas ficam no turno que elas abriram (não no anterior)
     assert {e["turn_id"] for e in h.events("stt") + h.events("pause_hold")} == {utt["turn_id"]}
