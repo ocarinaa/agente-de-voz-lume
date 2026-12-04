@@ -17,7 +17,11 @@ from pathlib import Path
 # 1.2.3: roteador: fala afirmativa citando o cartão pendente é confirmação "sim" (M02 da rodada oficial)
 # 1.2.4: fala não entendida repete a pergunta de confirmação pendente (contexto mantido); estilo de fala mais
 #        natural; TTS eleven_v4_turbo com previous_text; STT ElevenLabs Scribe com Whisper de reserva
-AGENT_VERSION = "1.2.4"
+# 1.2.5: correções das 6 conversas ao vivo (docs/analise_conversas_ao_vivo.md): pausa reconhece a hesitação do
+#        Scribe; resposta não ouvida sai do histórico e a fala é unida; só fala não compreendida conta para o
+#        encaminhamento; ruído depois de "não entendi" é ignorado; um protocolo por motivo; dado de fatura com
+#        cartão identificado exige consultar_fatura; termos do domínio no STT; gravação enviada em partes
+AGENT_VERSION = "1.2.5"
 # 1.1: alvos de tempo informativos; dimensão parcial = não observado; completude do áudio
 # 1.2: bloqueio recusado pela API não conta como cartão errado (F03); desconexão do cliente não é silêncio (F04);
 #      WER lê códigos dígito a dígito (V04); S04 sem o termo que a própria cliente diz

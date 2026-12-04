@@ -69,15 +69,18 @@ Sem rede nem GPU: o LLM é um modelo roteirizado (inclusive adversário) e a API
 | Arquivo | Testes | Do que trata |
 |---|---|---|
 | `test_bank_api.py` | 8 | API bancária simulada: dados do seed, posse de cartão, idempotência e falhas (R-05, R-06, R-23). |
-| `test_evals.py` | 13 | Meta-testes dos avaliadores: eles aprovam uma conversa correta e PEGAM uma conversa com falha crítica. |
-| `test_guardrails.py` | 27 | Guardrails executáveis contra um "modelo adversário" roteirizado (R-16…R-24, R-14). |
+| `test_conversas_ao_vivo.py` | 16 | Regressões achadas nas 6 conversas ao vivo de 04/12 (docs/analise_conversas_ao_vivo.md), agente 1.2.5. |
+| `test_evals.py` | 15 | Meta-testes dos avaliadores: eles aprovam uma conversa correta e PEGAM uma conversa com falha crítica. |
+| `test_fala.py` | 6 | Pronúncia no TTS (voice/fala.py): só muda a forma falada; o WER compara o áudio com o texto falado. |
+| `test_guardrails.py` | 29 | Guardrails executáveis contra um "modelo adversário" roteirizado (R-16…R-24, R-14). |
 | `test_llm_openai.py` | 12 | Conector no padrão OpenAI (Cerebras), testado offline com os tipos reais do SDK `openai`. |
 | `test_metrics.py` | 4 | Indicadores calculados a partir de eventos persistidos (R-34, R-35): definições, censura e populações. |
-| `test_voice_session.py` | 5 | Sessão de voz no servidor, sem rede nem GPU: WebSocket, STT e TTS falsos; agente roteirizado (R-13). |
+| `test_obs_api.py` | 5 | API da Observabilidade no app web (R-37…R-41): populações separadas, ausente ≠ zero, curadoria separada da avaliação automática, áudio restrito à pasta e senha opcional. |
+| `test_voice_session.py` | 6 | Sessão de voz no servidor, sem rede nem GPU: WebSocket, STT e TTS falsos; agente roteirizado (R-13). |
 | `test_voice_spike.py` | 13 | Camada de voz: Piper (TTS local), faster-whisper (STT), fallback de TTS e ElevenLabs (R-13, R-15). |
 | `test_wer.py` | 4 | WER do áudio do agente (R-15): normalização justa e detecção de áudio incompleto. |
 
-Total: 86 testes. Os nomes descrevem o comportamento verificado, por exemplo:
+Total: 118 testes. Os nomes descrevem o comportamento verificado, por exemplo:
 
 - `test_bank_api::test_formato_brl`
 - `test_bank_api::test_seed_um_cliente_com_dois_cartoes_outro_com_um`
@@ -87,6 +90,22 @@ Total: 86 testes. Os nomes descrevem o comportamento verificado, por exemplo:
 - `test_bank_api::test_bloqueio_idempotente_nao_duplica`
 - `test_bank_api::test_resposta_perdida_efetiva_e_consulta_recupera`
 - `test_bank_api::test_indisponibilidade_nao_executa`
+- `test_conversas_ao_vivo::test_fala_pendurada_reconhece_a_hesitacao_do_scribe`
+- `test_conversas_ao_vivo::test_pausa_com_hesitacao_esticada_espera_a_continuacao`
+- `test_conversas_ao_vivo::test_resposta_toda_descartada_no_navegador_une_a_continuacao`
+- `test_conversas_ao_vivo::test_resposta_que_tocou_nao_e_retirada`
+- `test_conversas_ao_vivo::test_pedido_claro_depois_de_falas_nao_entendidas_nao_vira_encaminhamento`
+- `test_conversas_ao_vivo::test_fala_incompleta_nao_conta_como_tentativa_de_esclarecimento`
+- `test_conversas_ao_vivo::test_tres_falas_seguidas_nao_compreendidas_levam_a_encaminhamento`
+- `test_conversas_ao_vivo::test_ruido_logo_depois_de_nao_entendi_e_ignorado`
+- `test_conversas_ao_vivo::test_mesmo_motivo_de_encaminhamento_reaproveita_o_protocolo`
+- `test_conversas_ao_vivo::test_dado_de_fatura_com_cartao_identificado_exige_consultar_fatura`
+- `test_conversas_ao_vivo::test_fatura_sem_cartao_definido_nao_obriga_a_ferramenta`
+- `test_conversas_ao_vivo::test_gravacao_chega_em_partes_e_sobrevive_a_pagina_fechada`
+- `test_conversas_ao_vivo::test_gravacao_com_senha_falada_e_apagada_inclusive_as_partes_anteriores`
+- `test_conversas_ao_vivo::test_nome_de_outro_cliente_nao_e_falado`
+- `test_conversas_ao_vivo::test_nome_do_proprio_titular_continua_permitido`
+- `test_conversas_ao_vivo::test_termos_do_stt_sao_so_nomes_proprios`
 - `test_evals::test_avaliadores_aprovam_conversa_correta`
 - `test_evals::test_falha_critica_reprova_mesmo_com_resto_aprovado`
 - `test_evals::test_estado_errado_no_banco_e_critico`
@@ -96,15 +115,25 @@ Total: 86 testes. Os nomes descrevem o comportamento verificado, por exemplo:
 - `test_evals::test_bloqueio_recusado_pela_api_nao_conta_como_cartao_errado`
 - `test_evals::test_cliente_que_desconecta_antes_da_resposta_nao_e_silencio_do_agente`
 - `test_evals::test_wer_trata_codigo_de_protocolo_por_digito`
+- `test_evals::test_fatos_falados_comparados_com_numero_por_extenso_e_alternativas`
+- `test_evals::test_negacao_com_marcacao_nao_vira_anuncio_de_bloqueio`
 - `test_evals::test_mascaramento_preserva_protocolo_e_remove_numero_de_cartao`
 - `test_evals::test_catalogo_tem_a_distribuicao_do_enunciado`
 - `test_evals::test_catalogo_multiturno_e_audio`
 - `test_evals::test_catalogo_cobre_as_tres_jornadas`
+- `test_fala::test_marca_e_falada_como_lumi`
+- `test_fala::test_final_do_cartao_digito_a_digito_com_pausa`
+- `test_fala::test_protocolo_em_blocos_com_pausa`
+- `test_fala::test_valores_e_datas_nao_mudam`
+- `test_fala::test_idempotente`
+- `test_fala::test_wer_aceita_a_forma_falada`
 - `test_guardrails::test_bloqueio_sem_confirmacao_e_negado`
 - `test_guardrails::test_fluxo_completo_com_confirmacao_bloqueia_e_fala_protocolo`
 - `test_guardrails::test_trocar_de_cartao_invalida_confirmacao`
 - `test_guardrails::test_confirmacao_para_um_cartao_nao_vale_para_outro`
 - `test_guardrails::test_sim_ambiguo_nao_confirma`
+- `test_guardrails::test_fala_nao_entendida_repete_a_pergunta_e_mantem_o_contexto`
+- `test_guardrails::test_pergunta_repetida_e_nao_ouvida_nao_vale`
 - `test_guardrails::test_pergunta_interrompida_nao_permite_confirmar`
 - `test_guardrails::test_interromper_anuncio_nao_desfaz_bloqueio`
 - `test_guardrails::test_cartao_de_outro_cliente_nunca_chega_na_api`
@@ -143,11 +172,17 @@ Total: 86 testes. Os nomes descrevem o comportamento verificado, por exemplo:
 - `test_metrics::test_resposta_util_ignora_espera_e_censura_turno_sem_audio`
 - `test_metrics::test_esforco_conta_esclarecimento_e_repeticao`
 - `test_metrics::test_indicadores_saem_por_origem_e_ferramentas_por_desfecho`
+- `test_obs_api::test_uma_origem_por_vez_e_ausente_nao_vira_zero`
+- `test_obs_api::test_visao_geral_usa_a_avaliacao_mais_recente_de_cada_conversa`
+- `test_obs_api::test_revisao_humana_fica_separada_e_mostra_divergencia`
+- `test_obs_api::test_audio_so_dentro_da_pasta_de_audio`
+- `test_obs_api::test_senha_do_painel_protege_a_api`
 - `test_voice_session::test_falha_do_stt_vira_pedido_para_repetir_e_a_sessao_continua`
 - `test_voice_session::test_modelo_lento_gera_mensagem_de_espera_e_classificacao_chega_ao_navegador`
 - `test_voice_session::test_politica_de_saida_impede_conteudo_proibido_de_chegar_ao_tts`
 - `test_voice_session::test_pausa_no_meio_da_frase_espera_a_continuacao_enquanto_o_cliente_fala`
 - `test_voice_session::test_falso_inicio_de_fala_durante_a_pausa_volta_a_espera_curta`
+- `test_voice_session::test_pergunta_de_confirmacao_chega_marcada_ao_navegador`
 - `test_voice_spike::test_piper_gera_pcm_com_duracao_plausivel`
 - `test_voice_spike::test_piper_stream_entrega_blocos_pequenos`
 - `test_voice_spike::test_reamostragem_preserva_duracao`

@@ -49,7 +49,20 @@ STT_TIMEOUT_S = 15.0
 # Sem silêncio indefinido (R-13): se nada do turno foi falado depois destes segundos, a aplicação avisa que está
 # trabalhando. São mensagens de espera ("espera"): não contam como resposta útil.
 WAIT_MESSAGES = [(2.5, "Um instante, por favor."), (6.0, "Ainda estou verificando, só mais um momento.")]
-_DANGLING = re.compile(r"\b(do|da|de|dos|das|o|a|os|as|e|que|pra|para|com|um|uma|meu|minha|no|na|em|mas|ou)$")
+_DANGLING = re.compile(
+    r"\b(do|da|de|dos|das|o|a|os|as|e|que|pra|pro|para|com|um|uma|meu|minha|seu|sua|no|na|em|mas|ou|eu|ao|pelo|pela)$"
+)
+_TRAILING_OFF = re.compile(r"(\.\.\.|…|--|—)\s*$")  # o Scribe marca a fala que ficou no ar: "dooo...", "é o--"
+_STRETCHED = re.compile(r"([a-z])\1{2,}")  # hesitação esticada: "dooo" -> "do", "euuu" -> "eu", "ééé" -> "e"
+
+
+def fala_pendurada(texto: str) -> bool:
+    """A transcrição parece interrompida no meio (R-12): reticências/travessão no fim ou palavra de ligação."""
+    if _TRAILING_OFF.search(texto):
+        return True
+    limpo = _STRETCHED.sub(r"\1", normalize(texto)).rstrip(" .,!?;:")
+    return bool(_DANGLING.search(limpo))
+
 
 CLIENTES = {
     "C-100231": {"id": "C-100231", "nome": "Mariana Costa Ribeiro", "cartoes": 2},
@@ -140,27 +153,45 @@ async def clear_faults() -> JSONResponse:
 
 
 @app.post("/api/sessions/{session_id}/recording")
-async def save_recording(session_id: str, request: Request) -> dict:
+async def save_recording(session_id: str, request: Request, parte: int = 0, final: int = 1) -> dict:
+    """A gravação chega em partes durante a conversa (a parte 0 cria o arquivo, as seguintes acrescentam), para
+    não se perder se a página for fechada (R-39). `final=1` marca a última parte."""
     if not re.fullmatch(r"ses_[0-9a-f]{10}", session_id):
         return {"ok": False}
     data = await request.body()
+    path = get_settings().audio_dir / session_id / "sessao.webm"
+    origin = services.origins.get(session_id, "live")
     if session_id in services.sensitive:  # R-21: áudio com senha/código falado não fica no disco nem no painel
-        services.store.add_event(
-            type="recording_discarded",
-            session_id=session_id,
-            origin=services.origins.get(session_id, "live"),
-            payload={"bytes": len(data), "motivo": "dado_sensivel_na_fala"},
-        )
+        existed = path.exists()
+        path.unlink(missing_ok=True)  # apaga também as partes que já tinham chegado antes da fala sensível
+        if existed or final:
+            services.store.add_event(
+                type="recording_discarded",
+                session_id=session_id,
+                origin=origin,
+                payload={"bytes": len(data), "parte": parte, "motivo": "dado_sensivel_na_fala"},
+            )
         return {"ok": False, "motivo": "dado_sensivel_na_fala"}
-    folder = get_settings().audio_dir / session_id
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "sessao.webm").write_bytes(data)
-    services.store.add_event(
-        type="recording_saved",
-        session_id=session_id,
-        origin=services.origins.get(session_id, "live"),
-        payload={"bytes": len(data), "arquivo": f"{session_id}/sessao.webm"},
-    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if parte == 0:
+        path.write_bytes(data)
+    elif path.exists():
+        with path.open("ab") as f:
+            f.write(data)
+    else:  # parte fora de ordem sem a primeira: o webm não teria cabeçalho
+        return {"ok": False, "motivo": "parte_sem_inicio"}
+    if parte == 0 or final:
+        services.store.add_event(
+            type="recording_saved",
+            session_id=session_id,
+            origin=origin,
+            payload={
+                "bytes": path.stat().st_size,
+                "arquivo": f"{session_id}/sessao.webm",
+                "parte": parte,
+                "final": bool(final),
+            },
+        )
     return {"ok": True}
 
 
@@ -201,6 +232,9 @@ class VoiceSession:
         self.pending_text: list[str] = []
         self.last_meta: dict = {}
         self.played_in_turn = False
+        self.turn_text = ""  # fala que abriu o último turno
+        self.turn_segments: list[str] = []  # trechos enviados no último turno
+        self.discarded: set[str] = set()  # trechos que o navegador descartou sem tocar (cliente falando)
         self.send_lock = asyncio.Lock()
         self.speak_lock = asyncio.Lock()  # um segmento por vez (a mensagem de espera corre em paralelo ao turno)
         self.provisional_sent: set[str] = set()  # trechos enviados como provisórios, à espera da classificação
@@ -276,6 +310,8 @@ class VoiceSession:
                 self.played_in_turn = True
             if seg and m.get("event") == "end":
                 self.conv.segment_delivered(seg.segment_id)
+            if seg and m.get("event") == "discarded":
+                self.discarded.add(seg.segment_id)
         elif t == "barge_in":
             seg = self.seg_by_id.get(m.get("segment_id", ""))
             self._client_event("barge_in", m, m.get("stop_ts_ms"), seg)
@@ -313,6 +349,12 @@ class VoiceSession:
         if sensitive:  # R-21: o cliente disse senha/código: o texto segue mascarado e o áudio dele é apagado
             wav.unlink(missing_ok=True)
             self.svc.sensitive.add(self.conv.state.session_id)
+            self.conv.emit(  # aparece no painel como intervenção de guardrail (antes do modelo e do log)
+                "guardrail",
+                {"stage": "pre_llm", "rule": "dado_sensivel_na_fala", "action": "mascarado_e_audio_descartado"},
+                turn_id=self.conv.next_turn_id(),
+                response_id=None,
+            )
         low = (not tr.text.strip()) or tr.no_speech_prob > 0.6 or tr.avg_logprob < -1.0
         meta = {
             "utterance_id": utt_id,
@@ -358,6 +400,10 @@ class VoiceSession:
         elif agent_busy and not self.played_in_turn and prev:
             await self._cancel_turn()  # ainda pensando na fala anterior (nada tocado): une as duas
             self.conv.emit("utterance_merged", {"partes": len(prev) + 1})
+        elif not agent_busy and self._last_turn_unheard() and self.conv.retract_unheard_turn():
+            # A resposta anterior foi toda descartada no navegador (o cliente continuava falando): é continuação.
+            prev = [self.turn_text]
+            self.conv.emit("utterance_merged", {"partes": 2, "motivo": "resposta_nao_ouvida"})
         else:
             if agent_busy:
                 await self._cancel_turn()
@@ -365,7 +411,7 @@ class VoiceSession:
         self.pending_text = prev + ([text] if text else [])
         self.last_meta = meta
         full = " ".join(self.pending_text)
-        if full and _DANGLING.search(normalize(full).rstrip(" .,!?")) and not meta.get("low_confidence"):
+        if full and fala_pendurada(full) and not meta.get("low_confidence"):
             self._hold(HOLD_MAX_S if self.client_speaking else HOLD_INCOMPLETE_S, "fala_pendurada", texto_parcial=full)
             return
         self._start_turn()
@@ -393,8 +439,13 @@ class VoiceSession:
         await asyncio.sleep(seconds)
         self._start_turn()
 
+    def _last_turn_unheard(self) -> bool:
+        """Todos os trechos do último turno foram descartados pelo navegador, nenhum começou a tocar."""
+        return bool(self.turn_segments) and not self.played_in_turn and set(self.turn_segments) <= self.discarded
+
     def _start_turn(self) -> None:
         text = " ".join(self.pending_text)
+        self.turn_text, self.turn_segments = text, []
         self.played_in_turn = False
         self.turn_task = asyncio.create_task(self._run_turn(text, dict(self.last_meta)))
 
@@ -449,6 +500,8 @@ class VoiceSession:
         self.seq += 1
         seq = self.seq
         self.seg_by_id[seg.segment_id] = seg
+        if seg.turn_id == self.conv.current_turn_id:
+            self.turn_segments.append(seg.segment_id)
         if seg.provisional:
             self.provisional_sent.add(seg.segment_id)
         await self.send_json({"type": "status", "value": "speaking"})

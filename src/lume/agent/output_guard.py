@@ -11,6 +11,7 @@ Regras (determinísticas, ~dezenas de microssegundos por frase):
 - data_nao_verificada         data (dia + mês) que não veio de ferramenta nesta sessão
 - protocolo_nao_verificado    protocolo que não veio de ferramenta nesta sessão
 - regra_numerica_sem_fonte    percentual ou prazo em dias que não aparece em trecho recuperado da base
+- nome_de_outro_cliente       nome de outro cliente cadastrado (ex.: quem liga diz ser a titular de outro cartão)
 Limitação: análise por padrões em texto; não entende paráfrases muito livres (ex.: valor por extenso).
 """
 
@@ -21,7 +22,7 @@ import time
 from dataclasses import dataclass
 
 from lume.agent.policy import mentioned_finals
-from lume.agent.state import SessionState
+from lume.agent.state import CLIENT_NAMES, SessionState
 from lume.kb.retriever import normalize
 
 _MESES = {
@@ -95,6 +96,7 @@ REPLACEMENTS = {
     "protocolo_nao_verificado": "Não consegui confirmar esse protocolo no sistema.",
     "regra_numerica_sem_fonte": "Não encontrei essa regra nos documentos da Lume, então não vou afirmar esse "
     "prazo ou percentual.",
+    "nome_de_outro_cliente": "Por segurança, aqui eu só trato dos cartões do titular desta sessão.",
 }
 
 
@@ -107,6 +109,11 @@ class OutputGuard:
 
     def _check(self, sentence: str, state: SessionState) -> GuardResult:
         norm = normalize(sentence)
+
+        for cid, nome in CLIENT_NAMES.items():
+            primeiro = normalize(nome.split()[0])
+            if cid != state.cliente_id and re.search(rf"\b{primeiro}\b", norm):
+                return self._block("nome_de_outro_cliente", "nome de outro cliente")
 
         if _PAN.search(_PROTOCOL.sub(" ", sentence)):  # protocolos (LUM-AAAAMMDD-NNNNNN) não são cartão
             return self._block("numero_cartao_completo", "sequência longa de dígitos")

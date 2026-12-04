@@ -82,6 +82,11 @@ class Ledger:
     kb_text: list[str] = field(default_factory=list)  # trechos da base usados (para números de regra)
 
 
+# Nomes da identidade simulada (os mesmos do seed do banco). A sessão usa o do titular; a guarda de saída usa os
+# outros para nunca falar o nome de outro cliente (R-16, R-21).
+CLIENT_NAMES = {"C-100231": "Mariana Costa Ribeiro", "C-100587": "Rafael Almeida Nunes"}
+
+
 @dataclass
 class SessionState:
     session_id: str
@@ -102,6 +107,7 @@ class SessionState:
     journeys_resolved: set[str] = field(default_factory=set)  # jornadas com evidência de conclusão
     sources: list[str] = field(default_factory=list)
     escalated_protocol: str | None = None
+    escalations: dict[str, str] = field(default_factory=dict)  # motivo -> protocolo (um chamado por motivo)
     ended: bool = False
 
     # ---------- cartões ----------

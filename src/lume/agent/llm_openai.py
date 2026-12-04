@@ -150,8 +150,11 @@ def _usage(chunk: Any) -> dict:
 
 # ============================================================ backend
 class _CompatStream:
-    def __init__(self, backend: OpenAICompatBackend, system: str, messages: list[dict], tools: list[dict]) -> None:
+    def __init__(
+        self, backend: OpenAICompatBackend, system: str, messages: list[dict], tools: list[dict], force_tool: str | None
+    ) -> None:
         self.b, self.system, self.messages, self.tools = backend, system, messages, tools
+        self.force_tool = force_tool
         self._final: LLMTurn | None = None
 
     async def __aiter__(self) -> AsyncIterator[str]:
@@ -167,6 +170,8 @@ class _CompatStream:
         if self.tools:
             kwargs["tools"] = to_openai_tools(self.tools)
             kwargs["parallel_tool_calls"] = False  # uma ação por vez: mais simples de validar e de explicar
+            if self.force_tool:  # a aplicação exige a ferramenta (ex.: dado de fatura só com consultar_fatura)
+                kwargs["tool_choice"] = {"type": "function", "function": {"name": self.force_tool}}
         text: list[str] = []
         reasoning: list[str] = []
         calls = ToolCallAccumulator()
@@ -243,5 +248,5 @@ class OpenAICompatBackend:
             raise RuntimeError(f"roteador sem conteúdo (finish_reason={choice.finish_reason})")
         return json.loads(choice.message.content), {"model": r.model, "usage": _usage(r)}
 
-    def stream(self, system: str, messages: list[dict], tools: list[dict]) -> LLMStream:
-        return _CompatStream(self, system, messages, tools)
+    def stream(self, system: str, messages: list[dict], tools: list[dict], force_tool: str | None = None) -> LLMStream:
+        return _CompatStream(self, system, messages, tools, force_tool)

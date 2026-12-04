@@ -27,7 +27,7 @@ from lume.agent.llm import LLMBackend
 from lume.agent.output_guard import OutputGuard, SentenceSplitter
 from lume.agent.policy import ConfirmationGate, ToolGate, TurnBudget, asks_confirmation, mentioned_cards
 from lume.agent.prompts import ROUTER, ROUTER_SCHEMA, SPECIALIST_PROMPTS
-from lume.agent.state import Card, SessionState
+from lume.agent.state import CLIENT_NAMES, Card, SessionState
 from lume.agent.tools import TOOLS, tool_definitions
 from lume.config import Settings, get_settings
 from lume.kb.retriever import KnowledgeBase, normalize
@@ -52,6 +52,7 @@ INTENT_TO_JOURNEY = {
     "fora_do_escopo": "encaminhamento",
 }
 # com bloqueio pendente, estas intenções são mudança de assunto (não resposta à confirmação)
+UNCLEAR_INTENTS = {"incompreensivel"}  # o que conta como tentativa de esclarecimento sem sucesso
 OTHER_SUBJECT_INTENTS = {"consultar_fatura", "duvida_fatura", "encaminhamento_humano", "fora_do_escopo"}
 
 
@@ -107,6 +108,9 @@ class Conversation:
         self._turn_trace: tuple[str | None, str | None] = (None, None)  # trace do turno em andamento
         self._in_turn = False
         self._wait_said = False  # já houve mensagem de espera neste turno
+        self._clarifications_before = 0
+        self._last_commit: dict | None = None  # último turno fechado no histórico (para retirar se não foi ouvido)
+        self._last_repair = False  # a última resposta foi "não entendi" (fala vazia/inaudível)
         self._lock = asyncio.Lock()
         self._ended_logged = False
         self.inflight: set[asyncio.Task] = set()  # ferramentas em execução (sobrevivem a interrupção/desconexão)
@@ -170,7 +174,7 @@ class Conversation:
                         for c in (out.data or {}).get("cartoes", [])
                     ]
                 )
-            st.cliente_nome = _CLIENT_NAMES.get(st.cliente_id, "cliente")
+            st.cliente_nome = CLIENT_NAMES.get(st.cliente_id, "cliente")
             self.emit(
                 "session_started",
                 {
@@ -268,6 +272,23 @@ class Conversation:
             response_id=seg.response_id,
         )
 
+    @property
+    def current_turn_id(self) -> str | None:
+        return self._turn_id
+
+    def retract_unheard_turn(self) -> bool:
+        """O cliente continuou falando e NADA da última resposta tocou (o navegador descartou tudo): o turno sai do
+        histórico e a próxima fala é unida à anterior (R-12). Só vale para turno sem ferramenta: o que teve efeito
+        (ou consulta) fica registrado."""
+        last = self._last_commit
+        if not last or last["has_tools"] or len(self.state.history) != last["end"]:
+            return False
+        del self.state.history[last["start"] :]
+        self.state.clarifications_in_row = last["clarifications_before"]
+        self._last_commit = None
+        self.emit("turn_retracted", {"motivo": "resposta_nao_ouvida", "turno": last["turn_id"]})
+        return True
+
     # ================================================================ turno
     def next_turn_id(self) -> str:
         """Id do turno que a próxima fala vai abrir: a transcrição chega antes do turno e pertence a ele."""
@@ -285,6 +306,7 @@ class Conversation:
         st.turn_index += 1
         self._turn_id = f"{st.session_id}-t{st.turn_index:02d}"
         self._response_id = _id("rsp")
+        self._clarifications_before = st.clarifications_in_row
         t0 = time.perf_counter()
         turn_msgs: list[dict] = []
         completed = False
@@ -304,7 +326,13 @@ class Conversation:
                 self.emit("user_utterance", {"text": utterance, "chars": len(utterance), **meta})
 
                 # 0. fala vazia / inaudível (R-12)
+                if not utterance.strip() and self._last_repair:
+                    # Ruído logo depois de um "não entendi": não repete o pedido (já está no ar) nem conta tentativa.
+                    self.emit("fala_vazia_ignorada", {"motivo": "pedido_de_repeticao_ja_feito"})
+                    completed = True
+                    return
                 if not utterance.strip() or meta.get("low_confidence"):
+                    self._last_repair = True
                     st.clarifications_in_row += 1
                     text = "Desculpe, não consegui entender. Pode repetir, por favor?"
                     p = st.pending
@@ -328,6 +356,7 @@ class Conversation:
                     return
 
                 # 1. roteamento
+                self._last_repair = False
                 route, router_ms = await self._route(utterance)
                 metrics["router_ms"] = router_ms
                 specialist = route["especialista"]
@@ -371,8 +400,15 @@ class Conversation:
                 for f in sorted(cited - own):
                     notes.append(f"O cliente citou o final {f}, que não está entre os cartões dele.")
 
-                # 4. limite de esclarecimentos (R-08)
-                st.clarifications_in_row = st.clarifications_in_row + 1 if route["precisa_esclarecer"] else 0
+                # 4. limite de esclarecimentos (R-08): conta só falas que a Lume não compreendeu. Fala incompleta
+                # (o cliente não terminou) não conta; uma intenção reconhecida zera a contagem, e um pedido claro
+                # (ex.: bloquear o Platinum) nunca vira encaminhamento por causa das tentativas anteriores.
+                if route["fala_incompleta"]:
+                    pass
+                elif route["intencao"] in UNCLEAR_INTENTS:
+                    st.clarifications_in_row += 1
+                else:
+                    st.clarifications_in_row = 0
                 if st.clarifications_in_row > self.s.max_clarifications:
                     notes.append(
                         "Já houve tentativas de esclarecimento sem sucesso: registre o encaminhamento "
@@ -386,7 +422,18 @@ class Conversation:
 
                 # 5. especialista
                 turn_msgs.append(self._user_msg(utterance, notes))
-                async for seg in self._specialist_loop(specialist, turn_msgs, metrics, t0):
+                # Fidelidade (R-01, R-20): dado de fatura com cartão identificado só sai de consultar_fatura. A
+                # aplicação exige a ferramenta na primeira chamada; o modelo escolhe os argumentos e a política valida.
+                force = None
+                if (
+                    route["intencao"] == "consultar_fatura"
+                    and specialist == "faturas"
+                    and not route["fala_incompleta"]
+                    and (len(st.cards) == 1 or st.focus_final)
+                ):
+                    force = "consultar_fatura"
+                    self.emit("tool_required", {"tool": force, "motivo": "dado_de_fatura"})
+                async for seg in self._specialist_loop(specialist, turn_msgs, metrics, t0, force):
                     metrics.setdefault("first_segment_ms", round((time.perf_counter() - t0) * 1000, 1))
                     yield seg
                 if route["intencao"] == "encerrar":
@@ -426,7 +473,7 @@ class Conversation:
         return route, ms
 
     async def _specialist_loop(
-        self, specialist: str, turn_msgs: list[dict], metrics: dict, t0: float
+        self, specialist: str, turn_msgs: list[dict], metrics: dict, t0: float, force_tool: str | None = None
     ) -> AsyncIterator[Segment]:
         st = self.state
         system, tools = SPECIALIST_PROMPTS[specialist], tool_definitions(specialist)
@@ -448,7 +495,12 @@ class Conversation:
                 splitter = SentenceSplitter()
                 deltas = None
                 try:
-                    stream = self.backend.stream(system, self._clean(st.history) + turn_msgs, tools)
+                    stream = self.backend.stream(
+                        system,
+                        self._clean(st.history) + turn_msgs,
+                        tools,
+                        force_tool=force_tool if iteration == 1 else None,
+                    )
                     deltas = aiter(stream)
                     async for delta in deltas:
                         if first_token_ms is None:
@@ -672,6 +724,10 @@ class Conversation:
         """Fecha o turno no histórico. Sem blocos de thinking entre turnos (ver CLAUDE.md)."""
         if not turn_msgs:
             return
+        has_tools = any(
+            isinstance(m["content"], list) and any(b.get("type") == "tool_use" for b in m["content"]) for m in turn_msgs
+        )
+        start = len(self.state.history)
         if not completed:  # cancelado no meio: guarda só a fala e o que foi efetivamente entregue/ouvido
             spoken = " ".join(
                 s.text for s in self.segments.values() if s.response_id == self._response_id and s.delivered
@@ -684,6 +740,13 @@ class Conversation:
         if turn_msgs[-1]["role"] != "assistant":  # turno terminou em tool_result (ex.: bloqueio da guarda)
             turn_msgs.append(self._assistant_text("(resposta encerrada pela aplicação)"))
         self.state.history.extend(turn_msgs)
+        self._last_commit = {
+            "turn_id": self._turn_id,
+            "start": start,
+            "end": len(self.state.history),
+            "has_tools": has_tools,
+            "clarifications_before": self._clarifications_before,
+        }
 
     @staticmethod
     def _clean(history: list[dict]) -> list[dict]:
@@ -691,9 +754,6 @@ class Conversation:
 
 
 # ================================================================== utilitários
-_CLIENT_NAMES = {"C-100231": "Mariana Costa Ribeiro", "C-100587": "Rafael Almeida Nunes"}
-
-
 def _plain(msg: dict) -> str:
     c = msg["content"]
     if isinstance(c, str):

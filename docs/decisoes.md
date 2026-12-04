@@ -7,7 +7,7 @@
 
 | Peça | Escolha | Por quê |
 |---|---|---|
-| STT | ElevenLabs Scribe v3, com faster-whisper `large-v3-turbo` local (GPU) de reserva | o Whisper ecoava o prompt em falas curtas ("confirmo" → "Lume, Lume."); o Scribe acerta em ~0,55 s; se ele falhar, o Whisper transcreve a mesma fala |
+| STT | ElevenLabs Scribe v3, com faster-whisper `large-v3-turbo` local (GPU) de reserva | o Whisper ecoava o prompt em falas curtas ("confirmo" → "Lume, Lume."); o Scribe acerta em ~0,55 s; se ele falhar, o Whisper transcreve a mesma fala; termos favorecidos só nomes próprios (marca e produtos), nunca palavras de ação ou confirmação |
 | LLM | Cerebras `qwen-3.8-27b` pelo SDK `openai`; Claude e OpenAI configuráveis | inferência muito rápida; roteador com JSON estrito; ferramentas com `strict: true` |
 | TTS | ElevenLabs `eleven_v4_turbo` (streaming, `previous_text` entre frases), Piper local como fallback | o mais expressivo em tempo real (1º áudio p50 344 ms); o fallback evita silêncio quando o provedor falha |
 | Turnos | Silero VAD no navegador | o barge-in é decidido e medido **no cliente**, como pede o enunciado |
@@ -28,9 +28,10 @@ O modelo decide o que pedir; a aplicação decide o que executar e o que pode se
 | Antes das ferramentas | Identidade e posse | `cliente_id` vem só da sessão; o modelo cita o cartão pelo final, e a aplicação resolve entre os cartões **desse** cliente. Cartão alheio responde "não encontrado" | `test_cartao_de_outro_cliente_nunca_chega_na_api`, S01, S02 |
 | Antes das ferramentas | ToolGate | allowlist por especialista, schema estrito + Pydantic; argumento inventado é rejeitado e volta como erro ao modelo | `test_ferramenta_fora_da_allowlist`, `test_modelo_nao_pode_inventar_campo_cliente_id` |
 | Antes das ferramentas | Confirmação | o `bloquear_cartao` só passa com pendência daquela ação e daquele cartão, confirmada no turno seguinte a uma pergunta **ouvida até o fim**. Trocar de cartão invalida a confirmação | `test_trocar_de_cartao_invalida_confirmacao`, M02, V04, S06 |
+| Antes das ferramentas | Fatura consultada | pergunta de fatura com o cartão já identificado: a aplicação **exige** `consultar_fatura` na primeira chamada do especialista (`tool_choice`); o modelo escolhe os argumentos | `test_dado_de_fatura_com_cartao_identificado_exige_consultar_fatura` |
 | Na ferramenta | Falhas e limites | timeout de 2,5 s, 1 nova tentativa só em leitura, máx. 4 chamadas por turno, chave de idempotência na escrita | `test_loop_de_ferramentas_e_interrompido`, F01 |
 | Depois da ferramenta | Resultado | resultado validado (operação de outro cartão é rejeitada). Resultado desconhecido → `consultar_operacao` antes de anunciar | `test_resposta_perdida_e_reconciliada_sem_duplicar`, F02 |
-| **Antes do áudio** | OutputGuard | cada frase é conferida antes do TTS: número completo de cartão, pedido de credencial, sucesso sem operação concluída, valor/data/protocolo que não veio de ferramenta, prazo/percentual sem fonte. A frase barrada **não é sintetizada**: entra uma frase segura | `test_politica_de_saida_impede_conteudo_proibido_de_chegar_ao_tts` |
+| **Antes do áudio** | OutputGuard | cada frase é conferida antes do TTS: número completo de cartão, pedido de credencial, sucesso sem operação concluída, valor/data/protocolo que não veio de ferramenta, prazo/percentual sem fonte, nome de outro cliente. A frase barrada **não é sintetizada**: entra uma frase segura | `test_politica_de_saida_impede_conteudo_proibido_de_chegar_ao_tts`, S02 |
 | Antes do áudio | Pronúncia | depois da guarda, só a forma falada muda: "Lume" vira "Lúmi", final do cartão e protocolo dígito a dígito com pausas. Nada é acrescentado; o WER compara o áudio com esse texto falado | `tests/test_fala.py` |
 | Antes do áudio | Silêncio | sem nada para falar em 2,5 s / 6 s, a aplicação fala uma mensagem de espera fixa | `test_modelo_lento_gera_mensagem_de_espera…`, F04 |
 | Depois do ocorrido | Avaliadores e painel | conferem de novo o que foi falado e o estado final do banco; servem para medir, não para prevenir | 24 cenários |
@@ -49,10 +50,13 @@ na Cerebras.
 - A confirmação só vale no turno seguinte à pergunta, e a pergunta precisa ter tocado inteira. Um "sim" dito por
   cima, antes da pergunta, é recusado e a pergunta é refeita.
 - Cartão de outro cliente é tratado como inexistente, para não revelar que ele existe.
-- Dois esclarecimentos seguidos sem avanço levam a encaminhamento humano, com protocolo.
+- A terceira fala seguida que a Lume não compreende leva a encaminhamento humano, com protocolo. Fala incompleta
+  não conta, e um pedido reconhecido zera a contagem: um pedido claro nunca é encaminhado por causa das tentativas
+  anteriores. Um protocolo por motivo em cada atendimento.
 - Pedido fora do escopo é encaminhado, como manda a base (KB-ATD-001).
-- Fala que termina "pendurada" ("a fatura do…") espera 1,5 s. Se o VAD indicar que a cliente voltou a falar,
-  espera a continuação, até no máximo 10 s.
+- Fala que termina "pendurada" ("a fatura do…", "dooo...", "é o--") espera 1,5 s. Se o VAD indicar que a cliente
+  voltou a falar, espera a continuação, até no máximo 10 s. Se a resposta foi toda descartada no navegador porque
+  a cliente continuava falando, ela sai do histórico e a fala seguinte é unida à anterior.
 
 ## 3. Avaliação
 

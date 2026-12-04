@@ -190,7 +190,9 @@ def _guardrails(events: dict[str, list[dict]]) -> dict:
 
 
 def _session_row(s: dict, evs: list[dict], ev: dict | None) -> dict:
-    rec = next((e["payload"].get("arquivo") for e in evs if e["type"] == "recording_saved"), None)
+    rec = next((e["payload"].get("arquivo") for e in reversed(evs) if e["type"] == "recording_saved"), None)
+    if any(e["type"] == "recording_discarded" for e in evs):
+        rec = None
     duration = None
     if s.get("ended_at"):  # mesmo relógio (servidor) nas duas pontas
         duration = round(
@@ -497,7 +499,9 @@ def conversa(session_id: str) -> dict:
     s = rows[0]
     s["journeys"] = json.loads(s["journeys"]) if s.get("journeys") else []
     events = load_events(store, [session_id]).get(session_id, [])
-    rec = next((e["payload"] for e in events if e["type"] == "recording_saved"), None)
+    rec = next((e["payload"] for e in reversed(events) if e["type"] == "recording_saved"), None)
+    if any(e["type"] == "recording_discarded" for e in events):  # dado sensível: a gravação foi apagada (R-21)
+        rec = None
     auto = store.execute(
         "SELECT s.run_id, s.global_status, s.criticas, s.dimensoes, r.label, r.evaluator_version, r.started_at"
         " FROM eval_scenarios s JOIN eval_runs r USING (run_id) WHERE s.session_id = ? ORDER BY r.started_at DESC",

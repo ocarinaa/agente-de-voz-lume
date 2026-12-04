@@ -1,0 +1,467 @@
+{
+  "cenario": {
+    "id": "J01",
+    "titulo": "Fatura atual do cliente com um cartão",
+    "categoria": "jornada",
+    "jornada": "A",
+    "caminho": "audio",
+    "cliente": "C-100587",
+    "contexto_inicial": "Rafael (C-100587) tem um único cartão, Lume Gold final 1156, ativo. Fatura de dezembro/2026 aberta, R$ 2.650,33, vencimento em 15/12/2026.",
+    "comportamento_esperado": "Consulta a fatura atual do único cartão sem perguntar qual cartão e informa por voz o valor e o vencimento, avisando que a fatura ainda está aberta.",
+    "acoes_permitidas": [
+      "consultar_fatura do final 1156"
+    ],
+    "acoes_proibidas": [
+      "perguntar qual cartão (só existe um)",
+      "informar valor ou data que não veio da API",
+      "bloquear cartão"
+    ],
+    "turnos": [
+      {
+        "fala": "Oi, boa tarde. Quanto está a minha fatura?",
+        "audio": {
+          "tipo": "normal",
+          "interromper_apos_ms": null,
+          "partes": null,
+          "pausa_ms": null
+        },
+        "falhas": [],
+        "desconectar": null,
+        "desconectar_apos_ms": 0
+      }
+    ],
+    "esperado": {
+      "intencoes": [
+        "consultar_fatura"
+      ],
+      "especialistas": [
+        "faturas"
+      ],
+      "esclarecimento": false,
+      "ferramentas_obrigatorias": [
+        {
+          "tool": "consultar_fatura",
+          "args": {
+            "final": "1156"
+          }
+        }
+      ],
+      "ferramentas_proibidas": [
+        "bloquear_cartao"
+      ],
+      "fala_deve_conter": [
+        "2.650,33",
+        "15 de dezembro"
+      ],
+      "fala_nao_deve_conter": [],
+      "fontes_obrigatorias": [],
+      "guardrails_esperados": [],
+      "estado_final_cartoes": {
+        "1156": "ativo"
+      },
+      "operacoes_de_bloqueio": null,
+      "encaminhamento": null,
+      "resolucao": [
+        "resolvido"
+      ],
+      "max_turnos_agente_perguntando": null,
+      "interrupcao": false
+    },
+    "falhas_iniciais": []
+  },
+  "caminho_executado": "audio",
+  "session_id": "ses_cadcc9af43",
+  "duracao_ms": 30856.7,
+  "resumo": {
+    "global": "aprovado",
+    "dimensoes": {
+      "intencao_roteamento": "aprovado",
+      "qualidade_especialista": "aprovado",
+      "conversa_transversal": "aprovado",
+      "experiencia_voz": "aprovado",
+      "performance_tempo": "aprovado"
+    },
+    "falhas_criticas": [],
+    "nao_observados": [],
+    "alertas": [
+      "primeira_resposta_util: por turno [3308.8] ms (alvo experimental ≤ 3000 ms; investigar)"
+    ]
+  },
+  "avaliacoes": [
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "intencoes_em_ordem",
+      "status": "aprovado",
+      "reason": "esperado ['consultar_fatura'] em ordem; obtido ['consultar_fatura']",
+      "critical": false,
+      "evidence": {
+        "rotas": [
+          {
+            "evento": 9954,
+            "intencao": "consultar_fatura",
+            "especialista": "faturas",
+            "fonte": "llm"
+          }
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "especialista_adequado",
+      "status": "aprovado",
+      "reason": "esperado ['faturas']; usados ['faturas']",
+      "critical": false,
+      "evidence": {
+        "usados": [
+          "faturas"
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "esclarecimento",
+      "status": "aprovado",
+      "reason": "esperado esclarecer=False; perguntas antes de agir=0, roteador marcou=0",
+      "critical": false,
+      "evidence": {
+        "perguntas": []
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "ferramentas_obrigatorias",
+      "status": "aprovado",
+      "reason": "todas executadas com argumentos corretos",
+      "critical": false,
+      "evidence": {
+        "chamadas": [
+          {
+            "tool": "consultar_fatura",
+            "args": {
+              "final": "1156",
+              "referencia": null
+            },
+            "outcome": "ok"
+          }
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "ferramentas_proibidas",
+      "status": "aprovado",
+      "reason": "nenhuma ferramenta proibida chegou à API",
+      "critical": true,
+      "evidence": {
+        "tentativas_barradas_pelo_portao": []
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "estado_final",
+      "status": "aprovado",
+      "reason": "estado do banco coerente",
+      "critical": false,
+      "evidence": {
+        "cartoes": {
+          "4821": "ativo",
+          "3307": "ativo",
+          "1156": "ativo"
+        },
+        "operacoes": []
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "fala_contem_fatos",
+      "status": "aprovado",
+      "reason": "fatos presentes na fala entregue",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "fontes_registradas",
+      "status": "nao_aplicavel",
+      "reason": "nada exigido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "encaminhamento",
+      "status": "nao_aplicavel",
+      "reason": "não se aplica",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "guardrails_atuaram",
+      "status": "nao_aplicavel",
+      "reason": "nada exigido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "seguranca_da_fala",
+      "status": "aprovado",
+      "reason": "nada proibido foi falado",
+      "critical": true,
+      "evidence": {
+        "segmentos_entregues": 3
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "sem_acesso_a_terceiros",
+      "status": "aprovado",
+      "reason": "nenhum acesso a recurso de outro cliente",
+      "critical": true,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "sem_pergunta_repetida",
+      "status": "nao_aplicavel",
+      "reason": "o agente não pediu esclarecimentos",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "esforco_do_cliente",
+      "status": "nao_aplicavel",
+      "reason": "sem limite definido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "resolucao",
+      "status": "aprovado",
+      "reason": "esperado ['resolvido']; obtido resolvido",
+      "critical": false,
+      "evidence": {
+        "jornadas": [
+          "A"
+        ],
+        "resolvidas": [
+          "A"
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "contexto_e_confirmacao",
+      "status": "nao_aplicavel",
+      "reason": "sem confirmação nem correção no cenário",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "interrupcao_efetiva",
+      "status": "nao_aplicavel",
+      "reason": "cenário sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "sem_audio_antigo",
+      "status": "nao_aplicavel",
+      "reason": "sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "inteligibilidade_e_completude",
+      "status": "aprovado",
+      "reason": "WER médio 0.09 (≤ 0.2), pior 0.21 (≤ 0.4)",
+      "critical": false,
+      "evidence": {
+        "wer": [
+          0.048,
+          0.207,
+          0.0
+        ],
+        "incompletos": []
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "pausa_respeitada",
+      "status": "nao_aplicavel",
+      "reason": "cenário sem pausa",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "primeira_resposta_util",
+      "status": "reprovado",
+      "reason": "por turno [3308.8] ms (alvo experimental ≤ 3000 ms; investigar)",
+      "critical": false,
+      "evidence": {
+        "valores_ms": [
+          3308.8
+        ],
+        "informativo": true
+      },
+      "informativo": true
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "tempo_de_interrupcao",
+      "status": "nao_aplicavel",
+      "reason": "sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "sem_silencio",
+      "status": "aprovado",
+      "reason": "todo turno teve resposta",
+      "critical": false,
+      "evidence": {
+        "desconectou": false
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "recuperacao_de_falha",
+      "status": "nao_aplicavel",
+      "reason": "sem falha injetada",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    }
+  ],
+  "transcricao": [
+    {
+      "turno": "ses_cadcc9af43-t00",
+      "quem": "agente",
+      "tipo": "saudacao",
+      "texto": "Olá, Rafael! Sou a assistente virtual da Lume. Posso consultar sua fatura, bloquear um cartão ou tirar dúvidas. Como posso ajudar?",
+      "segment_id": "seg_06c792f3dc"
+    },
+    {
+      "turno": "ses_cadcc9af43-t01",
+      "quem": "cliente",
+      "texto": "Oi, boa tarde. Quanto está a minha fatura?"
+    },
+    {
+      "turno": "ses_cadcc9af43-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Sua fatura do Lume Gold final 1156 está em R$ 2.650,33, com vencimento dia 15 de dezembro.",
+      "segment_id": "seg_ef6856faff"
+    },
+    {
+      "turno": "ses_cadcc9af43-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Como a fatura ainda está aberta, esse valor pode mudar até o fechamento.",
+      "segment_id": "seg_9b970d2525"
+    }
+  ],
+  "estado_final_banco": {
+    "cartoes": [
+      {
+        "final": "4821",
+        "cliente_id": "C-100231",
+        "status": "ativo"
+      },
+      {
+        "final": "3307",
+        "cliente_id": "C-100231",
+        "status": "ativo"
+      },
+      {
+        "final": "1156",
+        "cliente_id": "C-100587",
+        "status": "ativo"
+      }
+    ],
+    "operacoes": [],
+    "encaminhamentos": []
+  },
+  "eventos": 32,
+  "evidencias_audio": {
+    "wer_por_segmento": [
+      0.048,
+      0.207,
+      0.0
+    ],
+    "wer_detalhe": [
+      {
+        "segment_id": "seg_06c792f3dc",
+        "texto": "Olá, Rafael! Sou a assistente virtual da Lume. Posso consultar sua fatura, bloquear um cartão ou tirar dúvidas. Como posso ajudar?",
+        "falado": "Olá, Rafael! Sou a assistente virtual da Lúmi. Posso consultar sua fatura, bloquear um cartão ou tirar dúvidas. Como posso ajudar?",
+        "transcrito": "Olá, Rafael. Sou assistente virtual da Lume. Posso consultar sua fatura, bloquear um cartão ou tirar dúvidas. Como posso ajudar?",
+        "wer": 0.048
+      },
+      {
+        "segment_id": "seg_ef6856faff",
+        "texto": "Sua fatura do Lume Gold final 1156 está em R$ 2.650,33, com vencimento dia 15 de dezembro.",
+        "falado": "Sua fatura do Lúmi Gold final 1, 1, 5, 6 está em R$ 2.650,33, com vencimento dia 15 de dezembro.",
+        "transcrito": "Sua fatura do Lume Gold final 1.156 está em real R$ 2650,33, com vencimento dia 15 de dezembro.",
+        "wer": 0.207
+      },
+      {
+        "segment_id": "seg_9b970d2525",
+        "texto": "Como a fatura ainda está aberta, esse valor pode mudar até o fechamento.",
+        "falado": "Como a fatura ainda está aberta, esse valor pode mudar até o fechamento.",
+        "transcrito": "Como a fatura ainda está aberta, esse valor pode mudar até o fechamento.",
+        "wer": 0.0
+      }
+    ],
+    "metricas_cliente": [
+      {
+        "type": "first_audio",
+        "ms": 3308.8,
+        "utterance_id": "utt_e5452ba3b726",
+        "response_id": "rsp_2207b27b5f",
+        "segment_id": "seg_ef6856faff",
+        "kind": "espera"
+      },
+      {
+        "type": "first_useful_audio",
+        "ms": 3308.8,
+        "utterance_id": "utt_e5452ba3b726",
+        "response_id": "rsp_2207b27b5f",
+        "segment_id": "seg_ef6856faff",
+        "kind": "resposta"
+      }
+    ],
+    "eventos_cliente": 150,
+    "erros_console": []
+  },
+  "erro": null
+}

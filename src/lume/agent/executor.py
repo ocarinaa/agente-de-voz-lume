@@ -274,6 +274,23 @@ class ToolExecutor:
 
     # ------------------------------------------------------------------ encaminhamento
     async def _registrar_encaminhamento(self, st: SessionState, args, card) -> tuple[dict, bool]:
+        kb = self.kb.search("prazo de retorno do especialista humano encaminhamento protocolo", k=1)
+        fontes = [{"id": c.chunk_id, "texto": c.text} for c in kb.trechos]
+        ja = st.escalations.get(args.motivo)
+        if ja:  # mesmo motivo já encaminhado nesta sessão: um protocolo só, sem chamado duplicado
+            self.emit(
+                "tool_call",
+                {
+                    "tool": "registrar_encaminhamento",
+                    "args": {"motivo": args.motivo},
+                    "outcome": "ok",
+                    "reaproveitado": True,
+                    "local": True,
+                    "duration_ms": 0.0,
+                    "attempts": 0,
+                },
+            )
+            return {"protocolo": ja, "ja_registrado_nesta_sessao": True, "fontes": fontes}, False
         out = await self.bank.request(
             "POST",
             "/encaminhamentos",
@@ -286,8 +303,8 @@ class ToolExecutor:
             return self._failure(out)
         protocolo = (out.data or {}).get("protocolo")
         st.escalated_protocol = protocolo
+        st.escalations[args.motivo] = protocolo
         st.ledger.protocols.add(protocolo)
-        kb = self.kb.search("prazo de retorno do especialista humano encaminhamento protocolo", k=1)
         for c in kb.trechos:
             st.ledger.kb_text.append(c.text)
-        return {"protocolo": protocolo, "fontes": [{"id": c.chunk_id, "texto": c.text} for c in kb.trechos]}, False
+        return {"protocolo": protocolo, "fontes": fontes}, False

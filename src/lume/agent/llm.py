@@ -52,13 +52,18 @@ class LLMBackend(Protocol):
     name: str
 
     async def route(self, system: str, user: str, schema: dict) -> tuple[dict, dict]: ...
-    def stream(self, system: str, messages: list[dict], tools: list[dict]) -> LLMStream: ...
+    def stream(
+        self, system: str, messages: list[dict], tools: list[dict], force_tool: str | None = None
+    ) -> LLMStream: ...  # force_tool: a aplicação exige esta ferramenta na resposta (tool_choice)
 
 
 # ------------------------------------------------------------------------------------------------
 class _AnthropicStream:
-    def __init__(self, backend: AnthropicBackend, system: str, messages: list[dict], tools: list[dict]) -> None:
+    def __init__(
+        self, backend: AnthropicBackend, system: str, messages: list[dict], tools: list[dict], force_tool: str | None
+    ) -> None:
         self.b, self.system, self.messages, self.tools = backend, system, messages, tools
+        self.force_tool = force_tool
         self._final: LLMTurn | None = None
 
     async def __aiter__(self) -> AsyncIterator[str]:
@@ -69,6 +74,7 @@ class _AnthropicStream:
             system=[{"type": "text", "text": self.system, "cache_control": {"type": "ephemeral"}}],
             tools=self.tools,
             messages=self.messages,
+            **({"tool_choice": {"type": "tool", "name": self.force_tool}} if self.force_tool else {}),
             output_config={"effort": s.llm_effort},
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
@@ -118,8 +124,8 @@ class AnthropicBackend:
         text = next(b.text for b in msg.content if b.type == "text")
         return json.loads(text), {"model": msg.model, "usage": msg.usage.model_dump(mode="json", exclude_none=True)}
 
-    def stream(self, system: str, messages: list[dict], tools: list[dict]) -> LLMStream:
-        return _AnthropicStream(self, system, messages, tools)
+    def stream(self, system: str, messages: list[dict], tools: list[dict], force_tool: str | None = None) -> LLMStream:
+        return _AnthropicStream(self, system, messages, tools, force_tool)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -150,9 +156,11 @@ class ScriptedBackend:
     def __init__(self, router: Callable[[str], dict], specialist: Script) -> None:
         self._router = router
         self._specialist = specialist
+        self.forced_tools: list[str | None] = []
 
     async def route(self, system: str, user: str, schema: dict) -> tuple[dict, dict]:
         return self._router(user), {"model": "scripted"}
 
-    def stream(self, system: str, messages: list[dict], tools: list[dict]) -> LLMStream:
+    def stream(self, system: str, messages: list[dict], tools: list[dict], force_tool: str | None = None) -> LLMStream:
+        self.forced_tools.append(force_tool)  # os testes conferem quando a aplicação exigiu uma ferramenta
         return _ScriptedStream(self._specialist(system, messages))

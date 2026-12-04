@@ -975,7 +975,7 @@ function finishSession({ drain, error = null, stopReason = "fim_da_sessao" }) {
     // "fim_da_sessao": áudio cortado porque a sessão acabou antes de ele terminar (conta como incompleto).
     if (leftovers.length) stopSegments(leftovers, stopReason);
 
-    const blob = await stopRecording();
+    await stopRecording();
     try {
       await S.vad?.destroy(); // para o worklet e as trilhas do microfone
     } catch (e) {
@@ -983,7 +983,7 @@ function finishSession({ drain, error = null, stopReason = "fim_da_sessao" }) {
     }
     S.micStream?.getTracks().forEach((t) => t.stop());
     if (S.ws && S.ws.readyState <= WebSocket.OPEN) S.ws.close(1000, "fim do atendimento");
-    await uploadRecording(blob);
+    await flushRecording(true);
 
     S.phase = "ended";
     setAwaitingConfirmation(false);
@@ -1005,7 +1005,11 @@ function onAudioContextStateChange() {
 
 // =====================================================================================
 // 9. Gravação da sessão (voz do agente + microfone) → POST /api/sessions/<id>/recording
+//    Enviada em partes durante a conversa (RECORDING_FLUSH_MS): recarregar ou fechar a página não perde a
+//    gravação (R-39). No pagehide, o que falta vai por sendBeacon.
 // =====================================================================================
+const RECORDING_FLUSH_MS = 5000;
+
 function startRecording() {
   try {
     if (typeof MediaRecorder === "undefined") throw new Error("MediaRecorder indisponível");
@@ -1015,11 +1019,16 @@ function startRecording() {
     S.outGain.connect(dest); // voz do agente (depois do ducking, como o cliente ouviu)
     S.ctx.createMediaStreamSource(S.micStream).connect(dest); // microfone (ou microfone de teste)
     S.recChunks = [];
+    S.recSent = 0; // quantos pedaços já foram enviados ao servidor
+    S.recPart = 0; // número da próxima parte (a parte 0 cria o arquivo; as seguintes acrescentam)
+    S.recUpload = Promise.resolve(); // envios em fila: a ordem dos pedaços do webm não pode trocar
+    recordingInfo = { bytes: 0, parts: 0, status: null };
     S.recorder = new MediaRecorder(dest.stream, { mimeType: mime });
     S.recorder.ondataavailable = (e) => {
       if (e.data && e.data.size) S.recChunks.push(e.data);
     };
     S.recorder.start(1000);
+    S.recTimer = setInterval(() => flushRecording(false), RECORDING_FLUSH_MS);
     logEvent("local", "recording_started", { mime });
   } catch (err) {
     S.recorder = null;
@@ -1027,34 +1036,60 @@ function startRecording() {
   }
 }
 
+function recordingUrl(part, final) {
+  return `/api/sessions/${encodeURIComponent(S.sessionId)}/recording?parte=${part}&final=${final ? 1 : 0}`;
+}
+
+/** Envia os pedaços ainda não enviados (em fila, na ordem). final=true fecha a gravação. */
+function flushRecording(final) {
+  S.recUpload = S.recUpload.then(async () => {
+    if (!S.sessionId || !S.recChunks) return;
+    const chunks = S.recChunks.slice(S.recSent);
+    if (!chunks.length && !final) return;
+    const blob = new Blob(chunks, { type: "audio/webm" });
+    const part = S.recPart;
+    try {
+      const resp = await fetch(recordingUrl(part, final), {
+        method: "POST",
+        headers: { "Content-Type": "audio/webm" },
+        body: blob,
+      });
+      S.recSent += chunks.length;
+      S.recPart += 1;
+      recordingInfo.bytes += blob.size;
+      recordingInfo.parts = S.recPart;
+      recordingInfo.status = resp.status;
+      recordingInfo.response = await resp.json().catch(() => null);
+      if (final) logEvent("local", "recording_uploaded", { ...recordingInfo });
+      if (!resp.ok) console.warn("[lume] Envio da gravação respondeu HTTP", resp.status);
+    } catch (err) {
+      recordingInfo.error = String(err);
+      console.warn("[lume] Falha ao enviar parte da gravação:", err);
+    }
+  });
+  return S.recUpload;
+}
+
+/** Página fechando/recarregando: manda o que falta sem esperar resposta. */
+function flushRecordingOnPageHide() {
+  if (!S.recorder || !S.sessionId || S.phase === "ended" || !S.recChunks) return;
+  const chunks = S.recChunks.slice(S.recSent);
+  if (!chunks.length) return;
+  if (navigator.sendBeacon(recordingUrl(S.recPart, true), new Blob(chunks, { type: "audio/webm" }))) {
+    S.recSent += chunks.length;
+    S.recPart += 1;
+  }
+}
+
 async function stopRecording() {
   const rec = S.recorder;
-  if (!rec) return null;
+  if (!rec) return;
+  clearInterval(S.recTimer);
   if (rec.state !== "inactive") {
     await new Promise((resolve) => {
       rec.addEventListener("stop", resolve, { once: true });
       rec.stop();
     });
-  }
-  return new Blob(S.recChunks, { type: "audio/webm" });
-}
-
-async function uploadRecording(blob) {
-  if (!blob || !blob.size || !S.sessionId) return;
-  recordingInfo = { bytes: blob.size, status: null };
-  try {
-    const resp = await fetch(`/api/sessions/${encodeURIComponent(S.sessionId)}/recording`, {
-      method: "POST",
-      headers: { "Content-Type": "audio/webm" },
-      body: blob,
-    });
-    recordingInfo.status = resp.status;
-    recordingInfo.response = await resp.json().catch(() => null);
-    logEvent("local", "recording_uploaded", { ...recordingInfo });
-    if (!resp.ok) console.warn("[lume] Upload da gravação respondeu HTTP", resp.status);
-  } catch (err) {
-    recordingInfo.error = String(err);
-    console.warn("[lume] Falha ao enviar a gravação da sessão:", err);
   }
 }
 
@@ -1627,6 +1662,7 @@ function initUi() {
     if (sendText($("textInput").value)) $("textInput").value = "";
   });
   initDevices();
+  window.addEventListener("pagehide", flushRecordingOnPageHide);
   initProfileMenu();
   initFaultDrawer();
   initFaultPanel();

@@ -169,9 +169,12 @@ class SpeechToText:
 # --------------------------------------------------------------------------- ElevenLabs Scribe
 
 ELEVENLABS_STT_URL = "https://api.elevenlabs.io/v1/speech-to-text"
-# Termos do domínio que o Scribe deve favorecer (substitui o initial_prompt do Whisper, que alucinava
-# "Lume, Lume." em falas curtas). Sem palavras de confirmação: o STT nunca pode "ouvir" um sim.
-KEYTERMS = ("Lume", "Platinum", "Essencial", "fatura", "bloqueio")
+# Termos que o Scribe deve favorecer (substitui o initial_prompt do Whisper, que alucinava "Lume, Lume." em falas
+# curtas). Só nomes próprios (marca e produtos), que o STT não teria como conhecer. Nunca palavras de confirmação
+# nem de ação: o STT não pode "ouvir" um sim nem um pedido. Medido em 04/12: com "bloqueio" e "cartão" na lista,
+# o ruído do cenário V03 virou "bloqueio do cartão." com boa confiança, e a Lume perguntou qual cartão bloquear
+# (docs/analise_conversas_ao_vivo.md).
+KEYTERMS = ("Lume", "Platinum", "Essencial", "Gold")
 PERMANENT_HTTP = {401, 402, 403, 404, 422}
 
 
