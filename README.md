@@ -40,9 +40,11 @@ O `.env` está no `.gitignore`: nenhuma chave vai para o repositório.
 Modelos locais, baixados uma vez para `models/` (fora do Git):
 
 - STT: `large-v3-turbo` é baixado do Hugging Face no primeiro uso.
-- Voz Piper: baixe `pt_BR-faber-medium.onnx` e `pt_BR-faber-medium.onnx.json` de
-  `huggingface.co/rhasspy/piper-voices` para `models/piper/`. É a voz de fallback do agente e a voz da "cliente"
-  nos evals de áudio.
+- Voz Piper (voz de fallback do agente e voz da "cliente" nos evals de áudio):
+
+```powershell
+New-Item -ItemType Directory -Force models/piper; foreach ($f in 'pt_BR-faber-medium.onnx', 'pt_BR-faber-medium.onnx.json') { Invoke-WebRequest "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/$f" -OutFile "models/piper/$f" }
+```
 
 ## Executar
 
