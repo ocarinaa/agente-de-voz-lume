@@ -26,6 +26,23 @@ from lume.agent.state import Card, SessionState
 from lume.agent.tools import ALLOWLIST, TOOLS
 from lume.kb.retriever import normalize
 
+# ===================================================================== fala no ar (R-12)
+# Usado no servidor de voz (espera a continuação antes de começar o turno) e no orquestrador (a marca
+# fala_incompleta do roteador só vale se o texto parecer cortado: "Fatura do Platinum." não é incompleta).
+_DANGLING = re.compile(
+    r"\b(do|da|de|dos|das|o|a|os|as|e|que|pra|pro|para|com|um|uma|meu|minha|seu|sua|no|na|em|mas|ou|eu|ao|pelo|pela)$"
+)
+_TRAILING_OFF = re.compile(r"(\.\.\.|…|--|—)\s*$")  # o Scribe marca a fala que ficou no ar: "dooo...", "é o--"
+_STRETCHED = re.compile(r"([a-z])\1{2,}")  # hesitação esticada: "dooo" -> "do", "euuu" -> "eu", "ééé" -> "e"
+
+
+def fala_pendurada(texto: str) -> bool:
+    """A transcrição parece interrompida no meio (R-12): reticências/travessão no fim ou palavra de ligação."""
+    if _TRAILING_OFF.search(texto):
+        return True
+    limpo = _STRETCHED.sub(r"\1", normalize(texto)).rstrip(" .,!?;:")
+    return bool(_DANGLING.search(limpo))
+
 
 @dataclass
 class GateDecision:

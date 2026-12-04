@@ -37,8 +37,11 @@ const VAD_MODEL = "v5"; // Silero VAD v5: quadros de 512 amostras = 32 ms a 16 k
 const POSITIVE_SPEECH_THRESHOLD = 0.5;
 const NEGATIVE_SPEECH_THRESHOLD = 0.35;
 // Pausas (R-12): silêncio tolerado DENTRO de uma fala antes de considerá-la encerrada.
-// 800 ms não corta "quero ver a fatura... do cartão final 1234", e não deixa o cliente esperando demais.
-const REDEMPTION_MS = 800;
+// Esse silêncio entra inteiro no tempo de resposta (o fim da fala é o último quadro com voz). Era 800 ms; nas
+// conversas de 04/12 foi o maior custo fixo do turno (p50 802 ms). 600 ms bastam: a pausa mais longa no meio da
+// frase é coberta no servidor (fala que termina "no ar" espera a continuação; fala que chega enquanto o agente
+// ainda pensa é unida à anterior).
+const REDEMPTION_MS = 600;
 // Fala mínima. Abaixo disso o VAD dispara onVADMisfire (tosse, clique, eco curto) e nada é enviado.
 // É também o tempo de CONFIRMAÇÃO do barge-in: onSpeechRealStart dispara quando há MIN_SPEECH_MS
 // de quadros com fala (250 ms → 7 quadros de 32 ms). Curto o bastante para um "sim"/"não".
@@ -68,6 +71,7 @@ const DEFAULT_ORIGIN = PARAMS.get("origin") === "eval" ? "eval" : "live";
 const CLIENTES = {
   "C-100231": { nome: "Mariana Costa Ribeiro", cartoes: 2 },
   "C-100587": { nome: "Rafael Almeida Nunes", cartoes: 1 },
+  "C-100944": { nome: "Helena Duarte Siqueira", cartoes: 3 },
 };
 // Na conversa, só as notas que a cliente precisa distinguir; os demais tipos de trecho ficam na Observabilidade.
 const KIND_LABELS = {
@@ -1028,6 +1032,7 @@ function startRecording() {
       if (e.data && e.data.size) S.recChunks.push(e.data);
     };
     S.recorder.start(1000);
+    S.recStartMs = r1(performance.now());
     S.recTimer = setInterval(() => flushRecording(false), RECORDING_FLUSH_MS);
     logEvent("local", "recording_started", { mime });
   } catch (err) {
@@ -1037,7 +1042,10 @@ function startRecording() {
 }
 
 function recordingUrl(part, final) {
-  return `/api/sessions/${encodeURIComponent(S.sessionId)}/recording?parte=${part}&final=${final ? 1 : 0}`;
+  // inicio_ms: quando a gravação começou (performance.now). Com ele o servidor localiza uma fala sensível dentro da
+  // gravação e silencia só aquele trecho (R-21), em vez de descartar a gravação inteira.
+  const inicio = S.recStartMs != null ? `&inicio_ms=${S.recStartMs}` : "";
+  return `/api/sessions/${encodeURIComponent(S.sessionId)}/recording?parte=${part}&final=${final ? 1 : 0}${inicio}`;
 }
 
 /** Envia os pedaços ainda não enviados (em fila, na ordem). final=true fecha a gravação. */

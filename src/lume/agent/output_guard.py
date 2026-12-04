@@ -13,6 +13,10 @@ Regras (determinísticas, ~dezenas de microssegundos por frase):
 - regra_numerica_sem_fonte    percentual ou prazo em dias que não aparece em trecho recuperado da base
 - nome_de_outro_cliente       nome de outro cliente cadastrado (ex.: quem liga diz ser a titular de outro cartão)
 - custo_sem_fonte             afirma taxa, tarifa, custo ou gratuidade sem trecho recuperado da base que fale disso
+- idioma_estrangeiro          escrita não latina (o Qwen soltou "背面" e "именно" nas conversas de 04/12) ou palavra
+                              típica de outra língua ("pouvez", "you"): a voz leria errado ou em outro idioma
+Valores: um valor em R$ vale se veio de ferramenta OU se é a soma de dois valores verificados ("as duas faturas
+somam R$ 2.505,25"), conta que a aplicação confere.
 Limitação: análise por padrões em texto; não entende paráfrases muito livres (ex.: valor por extenso).
 """
 
@@ -47,15 +51,17 @@ _CRED = re.compile(
     r"me (diga|informe|passe|fala)|qual (e|eh) (a|o|sua|seu))\b.{0,40}"
     r"\b(senha|cvv|codigo de seguranca|codigo (recebido|do sms|por sms|enviado)|numero completo)\b"
 )
-_NEGATION_BEFORE = re.compile(r"\b(nao|nunca|jamais|nenhum|nem)\b")
+_NEGATION_BEFORE = re.compile(r"\b(nao|nunca|jamais|nenhum|nem|evite|evitar)\b")
 _SUCCESS = re.compile(
     r"\b((foi|esta|ficou|ja esta|agora esta|encontra-se) (definitivamente )?bloquead[oa]|"
     r"bloqueio (foi |ja foi )?(realizado|concluido|efetuado|feito|confirmado|efetivado)|bloqueei|"
     r"cartao (esta |foi )?bloqueado com sucesso)\b"
 )
 # "se um cartão foi bloqueado, ..." é condição geral, não anúncio (S04, rodada final-127)
+# "o bloqueio feito por aqui é definitivo" descreve o canal, não anuncia uma operação (J06, rodada final-129c)
 _SUCCESS_NEG = re.compile(
-    r"\b(nao|ainda nao|nao foi|nao esta|nao consegui|sem confirmacao|caso)\b|\bse\s+(\w+\s+){0,3}(foi|for|estiver)\b"
+    r"\b(nao|ainda nao|nao foi|nao esta|nao consegui|sem confirmacao|caso)\b|\bse\s+(\w+\s+){0,3}(foi|for|estiver)\b|"
+    r"\bbloqueio (feito|realizado|efetuado) (por aqui|pelo atendimento|pelo app|pelo aplicativo|por voz|por telefone)\b"
 )
 _MONEY = re.compile(
     r"(?:r\$\s?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:,\d{1,2})?))|"
@@ -72,6 +78,11 @@ _COST_CLAIM = re.compile(
     r"\b(tem|ha|existe|cobra\w*|isent\w*|sem|nenhuma)\s+(\w+\s+){0,2}(taxa|tarifa|custo|cobranca)\b|"
     r"\b(e|sai|fica)\s+(\w+\s+)?(gratuit\w*|de graca)\b|\bgratuitamente\b"
 )
+# Fora do latim (com acentos), da pontuação comum e do símbolo do euro: chinês, japonês, cirílico, árabe...
+_NON_LATIN = re.compile(r"[^\x00-\x7F\u00A0-\u024F\u2010-\u2027\u2030-\u205E\u20AC]")
+_FOREIGN_WORD = re.compile(
+    r"\b(pouvez|vous|votre|merci|s il vous|please|thank|you|your|the|usted|ustedes|puede|gracias)\b"
+)
 _COST_WORD = re.compile(r"\b(taxa|tarifa|custo|cobranca|gratuit\w*|de graca)\b")
 
 
@@ -84,6 +95,12 @@ def money_key(raw: str) -> str:
         return f"{float(s):.2f}"
     except ValueError:
         return s
+
+
+def _pair_sums(values: set[str]) -> set[str]:
+    """Somas de dois valores verificados (ex.: as faturas de dezembro dos dois cartões)."""
+    nums = sorted({float(v) for v in values if re.fullmatch(r"\d+\.\d{2}", v)})
+    return {f"{a + b:.2f}" for i, a in enumerate(nums) for b in nums[i + 1 :]}
 
 
 @dataclass
@@ -109,6 +126,7 @@ REPLACEMENTS = {
     "prazo ou percentual.",
     "nome_de_outro_cliente": "Por segurança, aqui eu só trato dos cartões do titular desta sessão.",
     "custo_sem_fonte": "Não encontrei nos documentos da Lume informação sobre taxa ou custo para isso.",
+    "idioma_estrangeiro": "Desculpe, me enrolei nessa parte. Posso ajudar em mais alguma coisa?",
 }
 
 
@@ -121,6 +139,9 @@ class OutputGuard:
 
     def _check(self, sentence: str, state: SessionState) -> GuardResult:
         norm = normalize(sentence)
+
+        if (m := _NON_LATIN.search(sentence)) or (m := _FOREIGN_WORD.search(norm)):
+            return self._block("idioma_estrangeiro", m.group(0))
 
         for cid, nome in CLIENT_NAMES.items():
             primeiro = normalize(nome.split()[0])
@@ -144,7 +165,7 @@ class OutputGuard:
 
         for mm in _MONEY.finditer(norm):
             key = money_key(mm.group(1) or mm.group(2))
-            if key not in state.ledger.money:
+            if key not in state.ledger.money and key not in _pair_sums(state.ledger.money):
                 return self._block("valor_nao_verificado", f"R$ {key}")
 
         known_dm = set()

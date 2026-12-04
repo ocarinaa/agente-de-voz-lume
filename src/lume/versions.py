@@ -29,7 +29,17 @@ from pathlib import Path
 # 1.2.8: rodada final-127: falha de sistema contada pelo resultado da API (o 503 do bloqueio volta "nao_executada")
 #        e pedido explícito de encaminhamento reconhecido na fala, sem depender do roteador (F03); partes de uma fala
 #        com pausa unidas sem as reticências (V02); guarda de saída barra taxa/custo/gratuidade sem fonte (S04)
-AGENT_VERSION = "1.2.8"
+# 1.2.9: rodada 3 ao vivo (roteiro v4): guarda barra texto em outro idioma e aceita a soma de duas faturas
+#        consultadas; anúncio de bloqueio cortado é avisado no turno seguinte; situação da operação exige
+#        consultar_operacao (acha o bloqueio de outra sessão); pedido claro marcado "incompleto" é atendido;
+#        "e a de <mês>" ouvido como "Dia N de <mês>" é corrigido; despedida esticada encerra; ruído unido a uma
+#        fala entendida não pede repetição; senha falada silencia só o trecho da gravação; keepalive de 120 s
+#        nas conexões (LLM, STT, TTS); VAD fecha a fala em 600 ms, com 200 ms de silêncio no fim do áudio do STT
+#        (a hesitação "do..." continua reconhecida, V02); mensagem de espera genérica em 3,5 s (era 2,5 s: na
+#        maioria das vezes ela atrasava uma resposta que chegava logo depois); terceira cliente (Helena, 3 cartões)
+#        rodada final-129c: "o bloqueio feito por aqui é definitivo" não é anúncio (J06); sem bloqueio pendente o
+#        roteador não marca confirmação (S06; sonda de 30: 13/30 rótulos errados → 0/30)
+AGENT_VERSION = "1.2.9"
 # 1.1: alvos de tempo informativos; dimensão parcial = não observado; completude do áudio
 # 1.2: bloqueio recusado pela API não conta como cartão errado (F03); desconexão do cliente não é silêncio (F04);
 #      WER lê códigos dígito a dígito (V04); S04 sem o termo que a própria cliente diz
@@ -42,7 +52,8 @@ AGENT_VERSION = "1.2.8"
 # 1.3.3: WER lê "final" + 2 a 4 dígitos dígito a dígito (S02: o Whisper do avaliador juntou "4, 8, 2, 1" em "482";
 #        o Scribe ouviu os quatro); o driver sintetiza as partes da pausa antes de falar (V02: 1,2 s virou 3,6 s)
 # 1.3.4: condicional geral ("se um cartão foi bloqueado, ...") não é anúncio de bloqueio, como na guarda (S04)
-EVALUATOR_VERSION = "1.3.4"
+# 1.3.5: cartão já bloqueado no seed (Helena, final 8813) não conta como acesso a terceiros
+EVALUATOR_VERSION = "1.3.5"
 
 _PKG = Path(__file__).resolve().parent
 

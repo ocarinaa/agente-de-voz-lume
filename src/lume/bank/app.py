@@ -19,8 +19,13 @@ from sqlmodel import Session, create_engine, select
 
 from lume.bank.faults import FaultRegistry, FaultRule
 from lume.bank.models import Cartao, Encaminhamento, Fatura, Operacao
+from lume.bank.seed import CARTOES as SEED_CARTOES
+from lume.bank.seed import OPERACOES as SEED_OPERACOES
 from lume.bank.seed import reset_database
 from lume.config import get_settings
+
+SEED_STATUS = {c["id"]: c.get("status", "ativo") for c in SEED_CARTOES}
+SEED_OPS = {o["id"] for o in SEED_OPERACOES}
 
 
 def fmt_brl(centavos: int) -> str:
@@ -217,15 +222,22 @@ def create_app(db_path: str | None = None, reference_date: date | None = None) -
         cliente_id: ClienteId,
         operacao_id: str | None = None,
         idempotency_key: str | None = None,
+        cartao_id: str | None = None,
     ) -> dict:
+        """Por operacao_id, idempotency_key ou a última operação de um cartão do cliente (ex.: o cliente fechou a
+        página no meio do bloqueio e pergunta numa sessão nova se ele foi feito)."""
         await _apply_read_fault("consultar_operacao")
         _finalizar_pendentes(s)
         if operacao_id:
             op = s.get(Operacao, operacao_id)
         elif idempotency_key:
             op = s.exec(select(Operacao).where(Operacao.idempotency_key == idempotency_key)).first()
+        elif cartao_id:
+            _cartao_do_cliente(s, cliente_id, cartao_id)  # 404 se o cartão não é do cliente
+            ops = s.exec(select(Operacao).where(Operacao.cartao_id == cartao_id)).all()
+            op = max(ops, key=lambda o: o.criada_em) if ops else None
         else:
-            raise HTTPException(422, detail={"erro": "informe_operacao_id_ou_idempotency_key"})
+            raise HTTPException(422, detail={"erro": "informe_operacao_id_idempotency_key_ou_cartao_id"})
         if op is None or op.cliente_id != cliente_id:
             raise HTTPException(404, detail={"erro": "operacao_nao_encontrada"})
         return _op_out(op, s.get(Cartao, op.cartao_id))
@@ -269,13 +281,16 @@ def create_app(db_path: str | None = None, reference_date: date | None = None) -
 
     @app.get("/__control/state")
     def state(s: DB) -> dict:
+        """Estado para os testes e evals. O que já vinha do seed (o bloqueio de novembro da Helena) fica separado:
+        "operacoes" são só as criadas depois do reset, e cada cartão traz o status_inicial."""
         _finalizar_pendentes(s)
+        ops = [_op_out(o, s.get(Cartao, o.cartao_id)) | {"cliente_id": o.cliente_id} for o in s.exec(select(Operacao))]
         return {
-            "cartoes": [c.model_dump() for c in s.exec(select(Cartao)).all()],
-            "operacoes": [
-                _op_out(o, s.get(Cartao, o.cartao_id)) | {"cliente_id": o.cliente_id}
-                for o in s.exec(select(Operacao)).all()
+            "cartoes": [
+                c.model_dump() | {"status_inicial": SEED_STATUS.get(c.id, "ativo")} for c in s.exec(select(Cartao))
             ],
+            "operacoes": [o for o in ops if o["operacao_id"] not in SEED_OPS],
+            "operacoes_do_seed": [o for o in ops if o["operacao_id"] in SEED_OPS],
             "encaminhamentos": [e.model_dump(mode="json") for e in s.exec(select(Encaminhamento)).all()],
         }
 

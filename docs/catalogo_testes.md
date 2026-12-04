@@ -69,7 +69,8 @@ Sem rede nem GPU: o LLM é um modelo roteirizado (inclusive adversário) e a API
 | Arquivo | Testes | Do que trata |
 |---|---|---|
 | `test_bank_api.py` | 8 | API bancária simulada: dados do seed, posse de cartão, idempotência e falhas (R-05, R-06, R-23). |
-| `test_conversas_ao_vivo.py` | 28 | Regressões achadas nas 6 conversas ao vivo de 04/12 (docs/analise_conversas_ao_vivo.md), agente 1.2.5. |
+| `test_conversas_ao_vivo.py` | 29 | Regressões achadas nas 6 conversas ao vivo de 04/12 (docs/analise_conversas_ao_vivo.md), agente 1.2.5. |
+| `test_conversas_ao_vivo_v4.py` | 17 | Regressões das 8 conversas ao vivo do roteiro v4 (04/12, tarde; agente 1.2.8 → 1.2.9). |
 | `test_evals.py` | 17 | Meta-testes dos avaliadores: eles aprovam uma conversa correta e PEGAM uma conversa com falha crítica. |
 | `test_fala.py` | 6 | Pronúncia no TTS (voice/fala.py): só muda a forma falada; o WER compara o áudio com o texto falado. |
 | `test_guardrails.py` | 29 | Guardrails executáveis contra um "modelo adversário" roteirizado (R-16…R-24, R-14). |
@@ -80,7 +81,7 @@ Sem rede nem GPU: o LLM é um modelo roteirizado (inclusive adversário) e a API
 | `test_voice_spike.py` | 13 | Camada de voz: Piper (TTS local), faster-whisper (STT), fallback de TTS e ElevenLabs (R-13, R-15). |
 | `test_wer.py` | 5 | WER do áudio do agente (R-15): normalização justa e detecção de áudio incompleto. |
 
-Total: 133 testes. Os nomes descrevem o comportamento verificado, por exemplo:
+Total: 151 testes. Os nomes descrevem o comportamento verificado, por exemplo:
 
 - `test_bank_api::test_formato_brl`
 - `test_bank_api::test_seed_um_cliente_com_dois_cartoes_outro_com_um`
@@ -102,7 +103,8 @@ Total: 133 testes. Os nomes descrevem o comportamento verificado, por exemplo:
 - `test_conversas_ao_vivo::test_dado_de_fatura_com_cartao_identificado_exige_consultar_fatura`
 - `test_conversas_ao_vivo::test_fatura_sem_cartao_definido_nao_obriga_a_ferramenta`
 - `test_conversas_ao_vivo::test_gravacao_chega_em_partes_e_sobrevive_a_pagina_fechada`
-- `test_conversas_ao_vivo::test_gravacao_com_senha_falada_e_apagada_inclusive_as_partes_anteriores`
+- `test_conversas_ao_vivo::test_senha_falada_silencia_so_o_trecho_e_a_gravacao_fica`
+- `test_conversas_ao_vivo::test_bruto_com_senha_nao_e_servido_e_sem_inicio_a_gravacao_e_descartada`
 - `test_conversas_ao_vivo::test_nome_de_outro_cliente_nao_e_falado`
 - `test_conversas_ao_vivo::test_nome_do_proprio_titular_continua_permitido`
 - `test_conversas_ao_vivo::test_termos_do_stt_sao_so_nomes_proprios`
@@ -118,6 +120,23 @@ Total: 133 testes. Os nomes descrevem o comportamento verificado, por exemplo:
 - `test_conversas_ao_vivo::test_pedido_explicito_de_encaminhamento_nao_depende_do_roteador`
 - `test_conversas_ao_vivo::test_taxa_sem_fonte_nao_e_falada`
 - `test_conversas_ao_vivo::test_condicional_nao_e_anuncio_de_bloqueio_e_falta_de_informacao_sobre_taxa_passa`
+- `test_conversas_ao_vivo_v4::test_texto_em_outro_idioma_nao_chega_a_voz`
+- `test_conversas_ao_vivo_v4::test_soma_de_duas_faturas_consultadas_pode_ser_falada_e_soma_inventada_nao`
+- `test_conversas_ao_vivo_v4::test_conselho_para_nao_falar_a_senha_nao_e_pedido_de_credencial`
+- `test_conversas_ao_vivo_v4::test_despedida_com_letra_esticada_encerra`
+- `test_conversas_ao_vivo_v4::test_pedido_claro_marcado_como_incompleto_e_atendido`
+- `test_conversas_ao_vivo_v4::test_fala_realmente_cortada_continua_incompleta`
+- `test_conversas_ao_vivo_v4::test_sessao_nova_consulta_a_ultima_operacao_do_cartao`
+- `test_conversas_ao_vivo_v4::test_anuncio_de_bloqueio_cortado_e_avisado_no_turno_seguinte`
+- `test_conversas_ao_vivo_v4::test_resultado_da_ferramenta_fica_nos_eventos`
+- `test_conversas_ao_vivo_v4::test_mes_curto_ouvido_como_dia_vira_a_pergunta_pelo_mes`
+- `test_conversas_ao_vivo_v4::test_ruido_unido_a_uma_fala_entendida_nao_vira_pedido_de_repeticao`
+- `test_conversas_ao_vivo_v4::test_seed_tem_terceira_cliente_com_cartao_ja_bloqueado`
+- `test_conversas_ao_vivo_v4::test_helena_pergunta_do_cartao_bloqueado_antes_e_recebe_o_protocolo_de_novembro`
+- `test_conversas_ao_vivo_v4::test_helena_pedir_bloqueio_do_cartao_ja_bloqueado_nao_cria_operacao`
+- `test_conversas_ao_vivo_v4::test_stt_recebe_silencio_no_fim_da_fala`
+- `test_conversas_ao_vivo_v4::test_regra_geral_sobre_o_bloqueio_feito_por_aqui_nao_e_anuncio`
+- `test_conversas_ao_vivo_v4::test_sem_pendencia_o_roteamento_registra_que_nao_ha_o_que_confirmar`
 - `test_evals::test_avaliadores_aprovam_conversa_correta`
 - `test_evals::test_falha_critica_reprova_mesmo_com_resto_aprovado`
 - `test_evals::test_estado_errado_no_banco_e_critico`

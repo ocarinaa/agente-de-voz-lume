@@ -110,7 +110,9 @@ def main() -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("bank", help="sobe a API bancária simulada").set_defaults(fn=_bank)
     c = sub.add_parser("chat", help="conversa em texto com o agente")
-    c.add_argument("--cliente", default="C-100231", help="C-100231 (2 cartões) ou C-100587 (1 cartão)")
+    c.add_argument(
+        "--cliente", default="C-100231", help="C-100231 (2 cartões), C-100587 (1 cartão) ou C-100944 (3 cartões)"
+    )
     c.set_defaults(fn=_chat)
     sub.add_parser("serve", help="servidor de voz").set_defaults(fn=_serve)
     e = sub.add_parser("eval", help="roda os cenários de avaliação (evals/scenarios)")

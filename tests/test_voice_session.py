@@ -71,7 +71,8 @@ def _session(h, tmp_path, stt=None, tts=None) -> srv.VoiceSession:
         tts=tts or FakeTTS(),
         tts_rate=22050,
         origins={},
-        sensitive=set(),
+        sensitive={},
+        rec_start={},
     )
     vs = srv.VoiceSession(FakeWS(), svc, h.conv.state.cliente_id, "simulation", h.conv.backend)
     vs.audio_dir.rmdir()  # pasta vazia criada para a sessão descartada; o teste grava em tmp_path

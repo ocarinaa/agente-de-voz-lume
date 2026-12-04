@@ -26,11 +26,13 @@ from lume.agent.executor import ToolExecutor
 from lume.agent.llm import LLMBackend
 from lume.agent.output_guard import OutputGuard, SentenceSplitter
 from lume.agent.policy import (
+    _STRETCHED,
     ConfirmationGate,
     ToolGate,
     TurnBudget,
     asks_confirmation,
     asks_for_human,
+    fala_pendurada,
     is_plain_yes,
     mentioned_cards,
     standard_confirmation_question,
@@ -126,6 +128,7 @@ class Conversation:
         self._clarifications_before = 0
         self._last_commit: dict | None = None  # último turno fechado no histórico (para retirar se não foi ouvido)
         self._last_repair = False  # a última resposta foi "não entendi" (fala vazia/inaudível)
+        self._unheard_operation: tuple[str, str, str | None] | None = None  # anúncio de operação cortado
         self._lock = asyncio.Lock()
         self._ended_logged = False
         self.inflight: set[asyncio.Task] = set()  # ferramentas em execução (sobrevivem a interrupção/desconexão)
@@ -276,6 +279,22 @@ class Conversation:
             if msg["role"] == "assistant" and msg.get("_response_id") == seg.response_id:
                 msg["content"] = [{"type": "text", "text": (heard + " [resposta interrompida pelo cliente]").strip()}]
                 break
+        # Interromper o áudio não desfaz a operação (R-14). Se o anúncio de um bloqueio já executado foi cortado
+        # antes do protocolo, o próximo turno começa avisando que ele foi feito. Conversa 2 de 04/12: o cliente
+        # interrompeu "seu Platinum foi bloqueado" com "o Essencial, na verdade" e a Lume seguiu sem dizer que o
+        # Platinum já estava bloqueado.
+        p = self.state.pending
+        op = self.state.last_operation(p.final) if p and p.status == "executada" else None
+        full = " ".join(s.text for s in self.segments.values() if s.response_id == seg.response_id)
+        if (  # só a resposta que anunciava a operação (o protocolo está nela) e o protocolo não foi ouvido
+            op
+            and op.status in ("concluida", "em_processamento")
+            and op.protocolo
+            and op.protocolo in full
+            and op.protocolo not in heard
+        ):
+            card = next((c for c in self.state.cards if c.final == op.final), None)
+            self._unheard_operation = (card.label() if card else f"final {op.final}", op.status, op.protocolo)
         self.emit(
             "response_interrupted",
             {
@@ -407,6 +426,17 @@ class Conversation:
                         }[conf.outcome]
                     )
 
+                if self._unheard_operation:
+                    label, status, protocolo = self._unheard_operation
+                    self._unheard_operation = None
+                    feito = "JÁ FOI CONCLUÍDO" if status == "concluida" else "JÁ FOI ENVIADO e está em processamento"
+                    notes.append(
+                        f"O bloqueio do cartão {label} {feito} (protocolo {protocolo or 'sem protocolo'}), mas o "
+                        "cliente interrompeu o anúncio e pode não ter ouvido. Comece dizendo isso em uma frase: a "
+                        "interrupção não desfaz o bloqueio. Depois trate o novo pedido."
+                    )
+                    self.emit("anuncio_de_operacao_repetido", {"cartao": label, "status": status})
+
                 # 3. cartão em foco e cartões que não são do cliente
                 own = {c.final for c in st.cards}
                 cited = mentioned_cards(st, utterance)
@@ -414,6 +444,13 @@ class Conversation:
                     st.focus_final = next(iter(cited & own))
                 for f in sorted(cited - own):
                     notes.append(f"O cliente citou o final {f}, que não está entre os cartões dele.")
+
+                # 3b. fala incompleta (R-12): a marca do roteador só vale se o texto parecer cortado (palavra de
+                # ligação, reticências ou travessão no fim). Conversa 4 de 04/12: "Fatura do Platinum." foi marcada
+                # incompleta e a Lume pediu para completar um pedido claro.
+                if route["fala_incompleta"] and not fala_pendurada(utterance):
+                    self.emit("fala_incompleta_ignorada", {"motivo": "texto_nao_parece_cortado"})
+                    route["fala_incompleta"] = False
 
                 # 4. limite de esclarecimentos (R-08): conta só falas que a Lume não compreendeu. Fala incompleta
                 # (o cliente não terminou) não conta; uma intenção reconhecida zera a contagem, e um pedido claro
@@ -432,7 +469,10 @@ class Conversation:
                     specialist = "atendimento"
                 if route["fala_incompleta"]:
                     notes.append("A fala parece incompleta: não aja ainda; peça ao cliente para completar.")
-                if route["intencao"] == "encerrar" and not _EXPLICIT_CLOSE.search(normalize(utterance)):
+                # "Tchaaau" (letra esticada) também é despedida (conversa 2 de 04/12)
+                if route["intencao"] == "encerrar" and not _EXPLICIT_CLOSE.search(
+                    _STRETCHED.sub(r"\1", normalize(utterance))
+                ):
                     # Conversa 3 (04/12): "Não precisa." encerrou o atendimento.
                     self.emit("encerramento_nao_confirmado", {"motivo": "sem_despedida_explicita"})
                     route["intencao"] = "saudacao"
@@ -467,6 +507,11 @@ class Conversation:
                 ):
                     force = "consultar_fatura"
                     self.emit("tool_required", {"tool": force, "motivo": "dado_de_fatura"})
+                elif route["intencao"] == "status_operacao" and specialist == "cartoes" and target:
+                    # "O Platinum foi bloqueado?" se responde com consultar_operacao, não de memória. Sessão nova de
+                    # 04/12 (depois de fechar a aba): a Lume disse que não havia registro sem ter consultado.
+                    force = "consultar_operacao"
+                    self.emit("tool_required", {"tool": force, "motivo": "situacao_da_operacao"})
                 async for seg in self._specialist_loop(specialist, turn_msgs, metrics, t0, force):
                     metrics.setdefault("first_segment_ms", round((time.perf_counter() - t0) * 1000, 1))
                     yield seg
@@ -520,6 +565,10 @@ class Conversation:
             except Exception as e:
                 route, info, source = _keyword_route(utterance, st), {"error": type(e).__name__}, "fallback_regras"
         ms = round((time.perf_counter() - t0) * 1000, 1)
+        if st.pending is None and route.get("confirmacao") != "nao_se_aplica":
+            # Sem pergunta pendente não há o que confirmar: o "sim" do roteador seria ignorado pelo portão de qualquer
+            # forma, e o evento registra o que a aplicação considerou (sonda S06: 12/30 vinham "sim").
+            route = {**route, "confirmacao": "nao_se_aplica"}
         # Só os campos do schema (decisões observáveis); nada de texto livre do modelo no log (R-36).
         decision = {k: route.get(k) for k in ROUTER_SCHEMA["required"]}
         self.emit("routing", {**decision, "source": source, "latency_ms": ms, "model": info.get("model")})

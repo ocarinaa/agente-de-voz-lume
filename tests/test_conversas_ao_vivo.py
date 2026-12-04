@@ -177,7 +177,8 @@ def _recording_client(tmp_path, monkeypatch, sensitive=()):
     settings = srv.get_settings()
     monkeypatch.setattr(type(settings), "audio_dir", property(lambda self: tmp_path), raising=False)
     store = srv.EventStore(tmp_path / "ev.db")
-    monkeypatch.setattr(srv, "services", type("S", (), {"store": store, "origins": {}, "sensitive": set(sensitive)}))
+    services = type("S", (), {"store": store, "origins": {}, "sensitive": dict(sensitive), "rec_start": {}})
+    monkeypatch.setattr(srv, "services", services)
     return TestClient(srv.app), store
 
 
@@ -190,15 +191,65 @@ def test_gravacao_chega_em_partes_e_sobrevive_a_pagina_fechada(tmp_path, monkeyp
     assert [e["type"] for e in store.events(sid)] == ["recording_saved"]
 
 
-def test_gravacao_com_senha_falada_e_apagada_inclusive_as_partes_anteriores(tmp_path, monkeypatch):
+def _webm_tom(segundos: float = 4.0) -> bytes:
+    """Gravação de teste: um tom contínuo em webm/opus, como o MediaRecorder do navegador produz."""
+    import io
+
+    import av
+    import numpy as np
+
+    buf = io.BytesIO()
+    with av.open(buf, "w", format="webm") as out:
+        st = out.add_stream("libopus", rate=48000)
+        st.layout = "mono"
+        n = int(48000 * segundos)
+        tom = (np.sin(2 * np.pi * 440 * np.arange(n) / 48000) * 12000).astype(np.int16)
+        for i in range(0, n, 960):
+            fr = av.AudioFrame.from_ndarray(tom[None, i : i + 960], format="s16", layout="mono")
+            fr.sample_rate, fr.pts = 48000, i
+            for pkt in st.encode(fr):
+                out.mux(pkt)
+        for pkt in st.encode(None):
+            out.mux(pkt)
+    return buf.getvalue()
+
+
+def _energia(path, a: float, b: float) -> float:
+    import av
+    import numpy as np
+
+    with av.open(str(path)) as c:
+        vals = [np.abs(f.to_ndarray()).max() for f in c.decode(c.streams.audio[0]) if a <= float(f.time) < b]
+    return float(max(vals))
+
+
+def test_senha_falada_silencia_so_o_trecho_e_a_gravacao_fica(tmp_path, monkeypatch):
+    """R-21 sem perder R-39: a conversa 0b9eb73532 (04/12) ficou sem gravação porque a senha falada descartava tudo.
+    Agora o trecho da fala (relógio do navegador) vira silêncio e o resto da sessão continua audível."""
     sid = "ses_0123456789"
     client, store = _recording_client(tmp_path, monkeypatch)
-    client.post(f"/api/sessions/{sid}/recording?parte=0&final=0", content=b"AAA")
-    srv.services.sensitive.add(sid)  # a cliente disse a senha depois da primeira parte
-    r = client.post(f"/api/sessions/{sid}/recording?parte=1&final=1", content=b"BBB").json()
-    assert r == {"ok": False, "motivo": "dado_sensivel_na_fala"}
-    assert not (tmp_path / sid / "sessao.webm").exists()
-    assert "recording_discarded" in [e["type"] for e in store.events(sid)]
+    client.post(f"/api/sessions/{sid}/recording?parte=0&final=0&inicio_ms=1000", content=_webm_tom())
+    srv.services.sensitive[sid] = [(2700.0, 3000.0)]  # fala da senha: 1,7 s a 2,0 s da gravação
+    assert client.post(f"/api/sessions/{sid}/recording?parte=1&final=1&inicio_ms=1000", content=b"").json()["ok"]
+    path = tmp_path / sid / "sessao.webm"
+    assert path.exists() and not (tmp_path / sid / srv.RAW_RECORDING).exists()
+    assert _energia(path, 1.2, 2.3) < 0.01  # margem de 0,7 s antes e 0,5 s depois
+    assert _energia(path, 3.0, 3.8) > 0.1  # o resto da sessão continua
+    saved = [e for e in store.events(sid) if e["type"] == "recording_saved"][-1]["payload"]
+    assert saved["trechos_silenciados"] == [[1.0, 2.5]] and saved["motivo"] == "dado_sensivel_na_fala"
+
+
+def test_bruto_com_senha_nao_e_servido_e_sem_inicio_a_gravacao_e_descartada(tmp_path, monkeypatch):
+    sid = "ses_0123456789"
+    client, store = _recording_client(tmp_path, monkeypatch)
+    client.post(f"/api/sessions/{sid}/recording?parte=0&final=0", content=b"AAA")  # navegador sem inicio_ms
+    srv.services.sensitive[sid] = [(2700.0, 3000.0)]
+    client.post(f"/api/sessions/{sid}/recording?parte=1&final=0", content=b"BBB")
+    assert (tmp_path / sid / srv.RAW_RECORDING).read_bytes() == b"AAABBB"
+    assert client.get(f"/api/obs/audio/{sid}/{srv.RAW_RECORDING}").status_code == 404  # nunca sai do servidor
+    client.post(f"/api/sessions/{sid}/recording?parte=2&final=1", content=b"CCC")
+    assert not (tmp_path / sid / "sessao.webm").exists() and not (tmp_path / sid / srv.RAW_RECORDING).exists()
+    assert [e["type"] for e in store.events(sid)][-1] == "recording_discarded"
 
 
 # ---------------------------------------------------------------- rodada de evals 1.2.5 (S02, V03)

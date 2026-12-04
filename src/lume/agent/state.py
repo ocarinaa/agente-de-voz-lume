@@ -147,8 +147,12 @@ class SessionState:
 
     # ---------- resumo injetado no turno (fatos da aplicação, não instruções) ----------
     def snapshot(self) -> dict:
+        from lume.config import get_settings
+
         return {
             "cliente": self.cliente_nome.split()[0],
+            # data de hoje no ambiente simulado: resolve "mês que vem" / "mês passado" (conversa 1 de 04/12)
+            "data_de_hoje": get_settings().reference_date.isoformat(),
             "cartoes": [
                 {"produto": c.produto, "final": c.final, "status": c.status, "dia_vencimento": c.dia_vencimento}
                 for c in self.cards

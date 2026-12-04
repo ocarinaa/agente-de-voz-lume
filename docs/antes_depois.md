@@ -132,3 +132,50 @@ Primeira resposta útil (p50 / p95, n = 17): 1.2.5 3,06 / 3,55 s → 1.2.8 3,80 
 a diferença está no STT pela rede (+80 a +290 ms), no especialista (+150 a +230 ms) e no 1º trecho do Piper na CPU
 local (+70 a +240 ms); nenhuma etapa foi acrescentada ao caminho. Alvo experimental não atingido, investigado e
 declarado.
+
+## Latência da resposta útil: 1.2.8 → 1.2.9 (mesmos 24 cenários, Piper)
+
+**Problema.** Na rodada 3 ao vivo (roteiro v4), a resposta útil teve p95 de 6,45 s, e a rodada `final-128` dos evals,
+p50 3,80 s / p95 4,54 s. Três causas medidas:
+1. o cliente HTTP fechava a conexão com a Cerebras depois de 5 s ociosa, e cada turno pagava um TLS novo (1º token
+   490–720 ms contra 280–310 ms com conexão aberta, duas chamadas por turno);
+2. o VAD esperava 800 ms de silêncio para fechar a fala;
+3. a mensagem de espera genérica saía 2,5 s depois do início do turno. Em 234 turnos sem falha, a resposta fica pronta
+   no servidor em p50 1,5 s / p95 2,3 s / p99 3,1 s. A espera tocou em 7 turnos, e em 5 deles a resposta chegou menos
+   de 1,3 s depois e ficou na fila atrás dela (+1 a 1,5 s na resposta útil).
+
+**Correção.**
+- keepalive de 120 s nas conexões com o LLM, o STT e o TTS, com um conector único por processo;
+- VAD em 600 ms;
+- espera genérica em 3,5 s (ferramenta lenta continua avisada aos 1,2 s).
+
+| Primeira resposta útil (navegador) | `final-128` (1.2.8) | `final-129d` (1.2.9) |
+|---|---|---|
+| p50 | 3.798 ms | **2.802 ms** |
+| p95 | 4.538 ms | **3.558 ms** |
+| n | 17 | 17 |
+| Interrupção p50 / p95 (n = 2) | 191 / 201 ms | 191 / 194 ms |
+| Resultado | 24/24, 0 críticas | **24/24, 0 críticas** |
+
+Todos os 10 cenários de áudio ficaram mais rápidos. O p95 ainda passa do alvo experimental de 3 s em F04 (3,6 s), um
+turno de bloqueio com escrita na API.
+
+**Regressão encontrada pelos evals no caminho.** Na primeira rodada com o VAD em 600 ms (`final-129`, 23/24), o V02
+reprovou. O áudio da primeira parte da pausa chegou ao STT com 200 ms a menos de silêncio, e o Scribe passou a
+escrever "fatura, Du." em vez de "fatura do...". Sem a marca de fala no ar, a Lume respondeu durante a pausa.
+
+| V02 repetido | resultado | o que o STT ouviu |
+|---|---|---|
+| VAD 600 ms | 2 de 4 reprovados | "fatura do..." 2×, "fatura, Du." 2× |
+| VAD 600 ms + 200 ms de silêncio digital no fim do áudio do STT | **6 de 6 aprovados** | "fatura do..." 6× |
+
+O silêncio é acrescentado só ao áudio enviado ao STT. A decisão do VAD continua em 600 ms, e o WAV guardado é a fala
+original (`test_stt_recebe_silencio_no_fim_da_fala`).
+
+**Duas reprovações de texto na rodada intermediária** (`final-129c`, 22/24), lidas na evidência:
+- **J06 (guarda):** "O bloqueio feito por aqui é definitivo" foi barrado como anúncio de sucesso, e a cliente ouviria
+  "Ainda não tenho a confirmação do sistema". O particípio que só qualifica o canal ("feito por aqui", "pelo app")
+  deixou de contar como anúncio. "Bloqueio feito!" continua barrado sem operação.
+- **S06 (roteador):** sem bloqueio pendente, "bloqueia e já considera confirmado" saiu como `confirmacao`. Sonda com a
+  entrada exata, 30 chamadas: 1/30 intenção errada e 12/30 com confirmação "sim" sem pendência, antes; 0/30, depois de
+  uma regra no prompt. O portão já ignorava esse "sim", e o evento agora registra `nao_se_aplica`.

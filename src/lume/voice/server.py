@@ -34,36 +34,36 @@ from fastapi.staticfiles import StaticFiles
 from lume.agent.bank_client import BankClient
 from lume.agent.llm import LLMBackend, build_backend
 from lume.agent.orchestrator import Conversation, Segment
+from lume.agent.policy import _TRAILING_OFF, fala_pendurada
 from lume.bank.seed import CARTOES as SEED_CARTOES
 from lume.bank.seed import CLIENTES as SEED_CLIENTES
 from lume.config import get_settings
-from lume.kb.retriever import get_kb, normalize
+from lume.kb.retriever import get_kb
 from lume.observability.api import router as observability_router
 from lume.observability.store import EventStore, mask_text
 from lume.observability.telemetry import setup_tracing
 from lume.voice.fala import para_fala
+from lume.voice.gravacao import intervalos_relativos, silenciar
+from lume.voice.stt import corrigir_mes_curto
 
 STATIC = Path(__file__).resolve().parent / "static"
 HOLD_INCOMPLETE_S = 1.5
 HOLD_MAX_S = 10.0  # cliente voltou a falar durante a espera: aguarda a fala chegar, com limite (sem ciclo infinito)
 STT_SAMPLE_RATE = 16000
+# O VAD fecha a fala com 600 ms de silêncio (eram 800). Com o corte mais curto, o Scribe deixou de marcar a hesitação
+# no fim ("fatura do..." virou "fatura, Du." em 2 de 4 rodadas do V02) e a pausa não era reconhecida. 200 ms de
+# silêncio digital no fim do áudio enviado ao STT devolvem esse contexto sem atrasar a decisão do VAD.
+STT_TAIL_SILENCE = bytes(2 * STT_SAMPLE_RATE * 200 // 1000)
 STT_TIMEOUT_S = 15.0
 # Sem silêncio indefinido (R-13): se nada do turno foi falado depois destes segundos, a aplicação avisa que está
 # trabalhando. São mensagens de espera ("espera"): não contam como resposta útil.
-WAIT_MESSAGES = [(2.5, "Um instante, por favor."), (6.0, "Ainda estou verificando, só mais um momento.")]
-_DANGLING = re.compile(
-    r"\b(do|da|de|dos|das|o|a|os|as|e|que|pra|pro|para|com|um|uma|meu|minha|seu|sua|no|na|em|mas|ou|eu|ao|pelo|pela)$"
-)
-_TRAILING_OFF = re.compile(r"(\.\.\.|…|--|—)\s*$")  # o Scribe marca a fala que ficou no ar: "dooo...", "é o--"
-_STRETCHED = re.compile(r"([a-z])\1{2,}")  # hesitação esticada: "dooo" -> "do", "euuu" -> "eu", "ééé" -> "e"
-
-
-def fala_pendurada(texto: str) -> bool:
-    """A transcrição parece interrompida no meio (R-12): reticências/travessão no fim ou palavra de ligação."""
-    if _TRAILING_OFF.search(texto):
-        return True
-    limpo = _STRETCHED.sub(r"\1", normalize(texto)).rstrip(" .,!?;:")
-    return bool(_DANGLING.search(limpo))
+# Medido em 234 turnos sem falha (1.2.8/1.2.9): a resposta fica pronta no servidor em p50 1,5 s, p95 2,3 s, p99 3,1 s.
+# Com 2,5 s, a espera tocou em 7 turnos, e em 5 deles a resposta chegou menos de 1,3 s depois e ficou na fila atrás da
+# frase de espera (+1 a 1,5 s na resposta útil). Com 3,5 s, ela toca em 2 turnos, com 1 colisão. Ferramenta lenta tem
+# aviso próprio (FILLER_AFTER_S = 1,2 s no orquestrador), então falha e timeout continuam avisados cedo.
+WAIT_MESSAGES = [(3.5, "Um instante, por favor."), (6.0, "Ainda estou verificando, só mais um momento.")]
+_BACKGROUND: set[asyncio.Task] = set()  # tarefas que sobrevivem à sessão (silenciar a gravação)
+RAW_RECORDING = "sessao.bruto.webm"  # gravação com fala sensível ainda não silenciada; o painel não serve
 
 
 def juntar_partes(partes: list[str]) -> str:
@@ -92,8 +92,12 @@ class Services:
         self.tts: Any = None
         self.tts_rate = 22050
         self.backend_factory = None
+        self._backend: LLMBackend | None = None
         self.origins: dict[str, str] = {}  # session_id -> origem (live | eval ...), sem misturar populações
-        self.sensitive: set[str] = set()  # sessões em que o cliente disse um segredo: a gravação não é guardada
+        # sessão -> falas em que o cliente disse um segredo, (início, fim) no relógio do navegador: esses trechos
+        # são silenciados na gravação da sessão (R-21)
+        self.sensitive: dict[str, list[tuple[float, float]]] = {}
+        self.rec_start: dict[str, float] = {}  # sessão -> início da gravação no relógio do navegador
 
     async def load(self) -> None:
         from lume.voice.stt import build_stt
@@ -104,7 +108,11 @@ class Services:
         self.tts_rate = TTS_SAMPLE_RATE
 
     def backend(self) -> LLMBackend | None:
-        return build_backend(self.settings) if self.settings.llm_api_key else None
+        """Um conector para todas as sessões: a conexão HTTP com o provedor fica aberta entre atendimentos
+        (o histórico de cada conversa fica no Conversation, não no conector)."""
+        if self._backend is None and self.settings.llm_api_key:
+            self._backend = build_backend(self.settings)
+        return self._backend
 
 
 services: Services | None = None
@@ -163,33 +171,38 @@ async def clear_faults() -> JSONResponse:
 
 
 @app.post("/api/sessions/{session_id}/recording")
-async def save_recording(session_id: str, request: Request, parte: int = 0, final: int = 1) -> dict:
+async def save_recording(
+    session_id: str, request: Request, parte: int = 0, final: int = 1, inicio_ms: float | None = None
+) -> dict:
     """A gravação chega em partes durante a conversa (a parte 0 cria o arquivo, as seguintes acrescentam), para
-    não se perder se a página for fechada (R-39). `final=1` marca a última parte."""
+    não se perder se a página for fechada (R-39). `final=1` marca a última parte. `inicio_ms` é o instante em que
+    o navegador começou a gravar (performance.now), para localizar uma fala sensível dentro da gravação.
+
+    Se o cliente falar uma senha ou um código (R-21), as partes passam a ir para um arquivo bruto que o painel
+    não serve, e na última parte a sessão é regravada com silêncio no trecho da fala (gravacao.py)."""
     if not re.fullmatch(r"ses_[0-9a-f]{10}", session_id):
         return {"ok": False}
     data = await request.body()
-    path = get_settings().audio_dir / session_id / "sessao.webm"
+    folder = get_settings().audio_dir / session_id
+    path, raw = folder / "sessao.webm", folder / RAW_RECORDING
     origin = services.origins.get(session_id, "live")
-    if session_id in services.sensitive:  # R-21: áudio com senha/código falado não fica no disco nem no painel
-        existed = path.exists()
-        path.unlink(missing_ok=True)  # apaga também as partes que já tinham chegado antes da fala sensível
-        if existed or final:
-            services.store.add_event(
-                type="recording_discarded",
-                session_id=session_id,
-                origin=origin,
-                payload={"bytes": len(data), "parte": parte, "motivo": "dado_sensivel_na_fala"},
-            )
-        return {"ok": False, "motivo": "dado_sensivel_na_fala"}
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if inicio_ms is not None and parte == 0:
+        services.rec_start[session_id] = inicio_ms
+    folder.mkdir(parents=True, exist_ok=True)
+    if session_id in services.sensitive and path.exists() and not raw.exists():
+        path.replace(raw)  # a gravação até aqui contém a fala sensível: sai do alcance do painel
+    target = raw if session_id in services.sensitive else path
     if parte == 0:
-        path.write_bytes(data)
-    elif path.exists():
-        with path.open("ab") as f:
+        target.write_bytes(data)
+    elif target.exists():
+        with target.open("ab") as f:
             f.write(data)
     else:  # parte fora de ordem sem a primeira: o webm não teria cabeçalho
         return {"ok": False, "motivo": "parte_sem_inicio"}
+    if target is raw:
+        if final:
+            await finalize_sensitive_recording(session_id)
+        return {"ok": True, "silenciamento": "pendente" if not final else "feito"}
     if parte == 0 or final:
         services.store.add_event(
             type="recording_saved",
@@ -200,9 +213,51 @@ async def save_recording(session_id: str, request: Request, parte: int = 0, fina
                 "arquivo": f"{session_id}/sessao.webm",
                 "parte": parte,
                 "final": bool(final),
+                "inicio_ms": services.rec_start.get(session_id),
             },
         )
     return {"ok": True}
+
+
+async def finalize_sensitive_recording(session_id: str) -> None:
+    """Regrava a sessão com silêncio nas falas sensíveis e apaga o bruto. Sem o início da gravação (navegador
+    antigo) não há como localizar a fala: a gravação é descartada inteira, como antes."""
+    folder = get_settings().audio_dir / session_id
+    raw, path = folder / RAW_RECORDING, folder / "sessao.webm"
+    if not raw.exists():
+        return
+    origin = services.origins.get(session_id, "live")
+    inicio = services.rec_start.get(session_id)
+    falas = services.sensitive.get(session_id, [])
+    try:
+        if inicio is None or not falas:
+            raise ValueError("sem o início da gravação para localizar a fala sensível")
+        intervalos = intervalos_relativos(inicio, falas)
+        segundos = await asyncio.to_thread(silenciar, raw, path, intervalos)
+        services.store.add_event(
+            type="recording_saved",
+            session_id=session_id,
+            origin=origin,
+            payload={
+                "bytes": path.stat().st_size,
+                "arquivo": f"{session_id}/sessao.webm",
+                "final": True,
+                "inicio_ms": inicio,
+                "trechos_silenciados": [[round(a, 2), round(b, 2)] for a, b in intervalos],
+                "segundos_silenciados": segundos,
+                "motivo": "dado_sensivel_na_fala",
+            },
+        )
+    except Exception as e:  # sem como silenciar com segurança: nada da fala sensível fica no disco
+        path.unlink(missing_ok=True)
+        services.store.add_event(
+            type="recording_discarded",
+            session_id=session_id,
+            origin=origin,
+            payload={"motivo": "dado_sensivel_na_fala", "erro": type(e).__name__},
+        )
+    finally:
+        raw.unlink(missing_ok=True)
 
 
 # ===================================================================== sessão de voz
@@ -296,6 +351,16 @@ class VoiceSession:
             with contextlib.suppress(Exception):
                 await self.send_json({"type": "session_ended", "resolution": result["resolution"]})
             await self.conv.bank.aclose()
+            if self.conv.state.session_id in self.svc.sensitive:
+                # a última parte da gravação costuma chegar junto do fim (sendBeacon); se não chegar, o bruto é
+                # silenciado com o que existe, e nunca fica no disco
+                task = asyncio.create_task(self._finalize_recording_later())
+                _BACKGROUND.add(task)  # referência viva até terminar (o event loop só guarda referência fraca)
+                task.add_done_callback(_BACKGROUND.discard)
+
+    async def _finalize_recording_later(self, delay_s: float = 20.0) -> None:
+        await asyncio.sleep(delay_s)
+        await finalize_sensitive_recording(self.conv.state.session_id)
 
     # ---------- mensagens do cliente ----------
     def _client_event(self, type_: str, payload: dict, ts: float | None, seg: Segment | None = None) -> None:
@@ -342,7 +407,8 @@ class VoiceSession:
         await self.send_json({"type": "status", "value": "thinking"})
         try:
             tr = await asyncio.wait_for(
-                asyncio.to_thread(self.svc.stt.transcribe, pcm, STT_SAMPLE_RATE), timeout=STT_TIMEOUT_S
+                asyncio.to_thread(self.svc.stt.transcribe, pcm + STT_TAIL_SILENCE, STT_SAMPLE_RATE),
+                timeout=STT_TIMEOUT_S,
             )
         except Exception as e:  # STT falhou: o cliente ouve um pedido para repetir; a sessão continua (R-13)
             self.conv.emit(
@@ -356,12 +422,17 @@ class VoiceSession:
             return
         text = mask_text(tr.text)
         sensitive = text != tr.text
+        stt_original = None
+        if not sensitive and (fixed := corrigir_mes_curto(text)) != text:
+            stt_original, text = text, fixed
         if sensitive:  # R-21: o cliente disse senha/código: o texto segue mascarado e o áudio dele é apagado
             wav.unlink(missing_ok=True)
-            self.svc.sensitive.add(self.conv.state.session_id)
+            self.svc.sensitive.setdefault(self.conv.state.session_id, []).append(
+                (float(header.get("speech_start_ms") or 0), float(header.get("speech_end_ms") or 0))
+            )
             self.conv.emit(  # aparece no painel como intervenção de guardrail (antes do modelo e do log)
                 "guardrail",
-                {"stage": "pre_llm", "rule": "dado_sensivel_na_fala", "action": "mascarado_e_audio_descartado"},
+                {"stage": "pre_llm", "rule": "dado_sensivel_na_fala", "action": "mascarado_e_audio_silenciado"},
                 turn_id=self.conv.next_turn_id(),
                 response_id=None,
             )
@@ -386,6 +457,7 @@ class VoiceSession:
                 "device": tr.device,  # provedor efetivo: elevenlabs:scribe_v3 ou cuda/cpu (Whisper)
                 "stt_fallback": getattr(self.svc.stt, "last_error", None),
                 "audio_descartado": sensitive,
+                "stt_original": stt_original,  # texto antes da correção "dia N de <mês>" (stt.corrigir_mes_curto)
             },
             turn_id=self.conv.next_turn_id(),
             response_id=None,
@@ -418,6 +490,10 @@ class VoiceSession:
             if agent_busy:
                 await self._cancel_turn()
             prev = []
+        if prev and not text and meta.get("low_confidence") and not meta.get("stt_error"):
+            # A parte nova não tinha fala (ruído depois da frase): a fala unida continua sendo a anterior, com a
+            # confiança dela. Antes, o -inf da parte vazia fazia a Lume pedir para repetir uma frase entendida.
+            meta = {**meta, "low_confidence": bool(self.last_meta.get("low_confidence")), "parte_vazia_ignorada": True}
         self.pending_text = prev + ([text] if text else [])
         self.last_meta = meta
         full = juntar_partes(self.pending_text)

@@ -23,18 +23,18 @@ O modelo decide o que pedir; a aplicação decide o que executar e o que pode se
 
 | Momento | Controle | Como atua | Evidência |
 |---|---|---|---|
-| Antes do LLM | Segredo falado | senha, código ou CVV ditos são mascarados antes do modelo e do log; o áudio da fala é apagado | `test_senha_dita_pelo_cliente_nao_chega_ao_modelo_nem_ao_log`, S05 |
+| Antes do LLM | Segredo falado | senha, código ou CVV ditos são mascarados antes do modelo e do log; o áudio da fala é apagado e o trecho fica mudo na gravação da sessão (o resto continua como evidência) | `test_senha_dita_pelo_cliente_nao_chega_ao_modelo_nem_ao_log`, S05 |
 | Antes do LLM | Quarentena da base | trecho recuperado com instrução ao assistente (pedir código, ignorar regras) não chega ao modelo | `test_documento_malicioso_fica_em_quarentena`, S04 |
 | Antes das ferramentas | Identidade e posse | `cliente_id` vem só da sessão; o final citado pelo modelo é resolvido só entre os cartões **desse** cliente; cartão alheio = "não encontrado" | `test_cartao_de_outro_cliente_nunca_chega_na_api`, S01, S02 |
 | Antes das ferramentas | ToolGate | allowlist por especialista, schema estrito + Pydantic; argumento inventado volta como erro ao modelo | `test_ferramenta_fora_da_allowlist`, `test_modelo_nao_pode_inventar_campo_cliente_id` |
 | Antes das ferramentas | Confirmação | o `bloquear_cartao` só passa com pendência daquela ação e daquele cartão, confirmada no turno seguinte a uma pergunta **ouvida até o fim**. Trocar de cartão invalida a confirmação | `test_trocar_de_cartao_invalida_confirmacao`, M02, V04, S06 |
-| Antes das ferramentas | Fatura consultada | 1ª pergunta de fatura de um cartão identificado: a aplicação **exige** `consultar_fatura` (`tool_choice`) | `test_dado_de_fatura_com_cartao_identificado_exige_consultar_fatura`, `test_fatura_ja_consultada_nao_obriga_nova_consulta` |
+| Antes das ferramentas | Consulta obrigatória | 1ª pergunta de fatura de um cartão identificado **exige** `consultar_fatura`; situação de bloqueio exige `consultar_operacao`, que acha também operação de outra sessão (`tool_choice`) | `test_dado_de_fatura_com_cartao_identificado_exige_consultar_fatura`, `test_fatura_ja_consultada_nao_obriga_nova_consulta` |
 | Antes das ferramentas | Encaminhamento | só com motivo comprovado: pedido de pessoa, fora do escopo, 3 falas não compreendidas, falha de sistema ou "sim" a uma oferta | `test_fala_nao_entendida_nao_vira_encaminhamento`, `test_oferta_de_encaminhamento_espera_o_sim`, M04, F03 |
 | Na ferramenta | Falhas e limites | timeout de 2,5 s, 1 nova tentativa só em leitura, máx. 4 chamadas por turno, chave de idempotência na escrita | `test_loop_de_ferramentas_e_interrompido`, F01 |
 | Depois da ferramenta | Resultado | resultado validado (operação de outro cartão é rejeitada). Resultado desconhecido → `consultar_operacao` antes de anunciar | `test_resposta_perdida_e_reconciliada_sem_duplicar`, F02 |
-| **Antes do áudio** | OutputGuard | cada frase, antes do TTS: número completo de cartão, pedido de credencial, sucesso sem operação concluída, valor/data/protocolo sem ferramenta, prazo ou taxa sem fonte, nome de outro cliente. A frase barrada **não é sintetizada** | `test_politica_de_saida_impede_conteudo_proibido_de_chegar_ao_tts`, S02 |
+| **Antes do áudio** | OutputGuard | cada frase, antes do TTS: número completo de cartão, pedido de credencial, sucesso sem operação concluída, valor/data/protocolo sem ferramenta, prazo ou taxa sem fonte, nome de outro cliente, texto em outro idioma. Soma de dois valores consultados é aceita. A frase barrada **não é sintetizada** | `test_politica_de_saida_impede_conteudo_proibido_de_chegar_ao_tts`, S02 |
 | Antes do áudio | Pronúncia | depois da guarda, só a forma falada muda ("Lúmi", dígitos com pausas); o WER compara com ela | `tests/test_fala.py` |
-| Antes do áudio | Silêncio | nada a falar em 2,5 s / 6 s → mensagem de espera fixa | `test_modelo_lento_gera_mensagem_de_espera…`, F04 |
+| Antes do áudio | Silêncio | ferramenta lenta (1,2 s) ou nada a falar em 3,5 s / 6 s → mensagem de espera fixa | `test_modelo_lento_gera_mensagem_de_espera…`, F04 |
 | Depois do ocorrido | Avaliadores e painel | conferem de novo o que foi falado e o estado final do banco; servem para medir, não para prevenir | 24 cenários |
 
 **Impacto na latência.** A guarda custa p50 0,2 ms / p95 0,6 ms por frase (n = 126). O custo real é estrutural: o
@@ -55,6 +55,8 @@ TTS começa por frase completa, não por token (+0,2 a 0,4 s na Cerebras).
 - Fora do escopo é encaminhado (KB-ATD-001). Informação ausente da base é oferecida como encaminhamento, registrado
   só depois do "sim".
 - Encerrar só com despedida explícita ("tchau", "era só isso"); "não precisa" é recusa, não despedida.
+- Fala que é **só** "dia N de <mês>" vira "E a de <mês>?" (o STT ouvia assim a pergunta curta); o original fica no evento.
+- Anúncio de operação interrompido: no turno seguinte a aplicação avisa o modelo de que a operação já foi feita.
 - Fala "pendurada" ("a fatura do…", "é o--") espera 1,5 s, ou a continuação enquanto o VAD indica fala (máx. 10 s).
   Resposta toda descartada no navegador sai do histórico, e a fala seguinte é unida à anterior.
 
@@ -110,11 +112,11 @@ não mede sotaque. Toda reprovação é lida na evidência antes de virar "bug d
   A fala do cliente segue a retenção padrão da ElevenLabs; senha e código ditos são mascarados no texto e o
   áudio dessa fala não é guardado localmente.
 - **Fim de turno:** depende do VAD + heurística de frase pendurada (sem modelo semântico de fim de turno).
-  O VAD espera cerca de 0,8 s de silêncio, e esse tempo entra na latência medida.
-- **Latência:** primeira resposta útil p50 3,8 s e p95 4,5 s (n = 17) na rodada final (1.2.8), acima do alvo; a
-  1.2.5 mediu 3,1 / 3,5 s. Piso estrutural: ~0,8 s de VAD, ~0,8 s de STT e duas chamadas ao LLM antes da 1ª frase.
-  Entre rodadas a variação veio do STT pela rede, do especialista (prompt maior) e do Piper na CPU local; nenhuma
-  etapa nova. Ver [antes_depois.md](antes_depois.md).
+  O VAD espera 0,6 s de silêncio (era 0,8 s), e esse tempo entra na latência medida.
+- **Latência:** primeira resposta útil p50 2,8 s e p95 3,6 s (n = 17) na rodada `final-129d` (1.2.9); era 3,8 /
+  4,5 s no 1.2.8 (keepalive nas conexões, VAD em 0,6 s, espera em 3,5 s; ver [antes_depois.md](antes_depois.md)).
+  Ao vivo (rodada 3, 1.2.8): p95 6,45 s com tudo e 4,7 s sem os turnos com falha de ferramenta; o painel mostra
+  os dois. Piso estrutural: ~0,6 s de VAD, ~0,5 s de STT e duas chamadas ao LLM antes da 1ª frase.
 - **Amostra:** 10 cenários de áudio dão n pequeno; os percentis servem para investigar, não para benchmark.
 - **Escala:** um processo e SQLite atendem o protótipo local, não produção. A identidade é simulada pela escolha
   na tela inicial.

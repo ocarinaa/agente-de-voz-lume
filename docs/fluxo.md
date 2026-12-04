@@ -15,7 +15,7 @@ flowchart TD
     PCM -- WebSocket --> STT["STT ElevenLabs Scribe v3<br/>reserva: faster-whisper local (GPU)"]
     BARGE -- "barge_in" --> CANCEL["cancela a geração do turno;<br/>operação com efeito continua"]
     STT -- "falha ou baixa confiança" --> REPEAT["'Não consegui entender. Pode repetir?'"]
-    STT --> MASK["mascara senha/código/número de cartão ditos<br/>(antes do LLM e do log)"]
+    STT --> MASK["mascara senha/código/número de cartão ditos<br/>(antes do LLM e do log); o trecho fica mudo na gravação"]
     MASK --> HOLD{"frase pendurada?<br/>('a fatura do...')"}
     HOLD -- "sim: espera 1,5 s;<br/>se o VAD indicar fala, espera a continuação (máx. 10 s)" --> MERGE["une as falas"]
     HOLD -- não --> TURN
@@ -45,7 +45,7 @@ flowchart TD
     OG -- "violação" --> SAFE["frase segura no lugar;<br/>a frase proibida não vira áudio"]
     OG -- aprovada --> TTS["TTS ElevenLabs eleven_v4_turbo (streaming)<br/>fallback: Piper local"]
     SAFE --> TTS
-    WAIT["sem nada para falar em 2,5 s / 6 s:<br/>'Um instante, por favor.'"] --> TTS
+    WAIT["ferramenta lenta (1,2 s) ou nada para falar em 3,5 s / 6 s:<br/>'Um instante, por favor.'"] --> TTS
     TTS -- "áudio por WebSocket" --> PLAY
 ```
 

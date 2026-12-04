@@ -39,6 +39,7 @@ USEFUL_KINDS = {"resposta", "esclarecimento", "fallback", "substituicao_guardrai
 # portão de confirmação barrando um "sim" (cartão trocado, pergunta não ouvida, resposta ambígua, fora do prazo);
 # "confirmada" e "cancelada" são decisões da cliente, não intervenções
 CONFIRMATION_INTERVENTIONS = {"invalidada", "expirada", "ambigua", "nao_apresentada"}
+SYSTEM_FAILURES = {"timeout", "indisponivel", "desconhecido"}
 TOOL_GROUP = {
     "ok": "sucesso",
     "erro": "erro",
@@ -187,6 +188,8 @@ def compute(store: EventStore, f: Filtro | None = None) -> dict[str, dict]:
 
 def _indicators(sessions: list[dict], events: dict[str, list[dict]]) -> dict:
     first_audio, useful, interruptions = [], [], []
+    useful_clean: list[float] = []  # turnos sem falha de ferramenta (timeout, indisponível, resultado desconhecido)
+    failed_turns = 0
     censored: Counter = Counter()
     tools: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     guardrails: Counter = Counter()
@@ -194,7 +197,13 @@ def _indicators(sessions: list[dict], events: dict[str, list[dict]]) -> dict:
     resolution: Counter = Counter()
     for s in sessions:
         evs = events.get(s["session_id"], [])
+        failed = {
+            e["turn_id"] for e in evs if e["type"] == "tool_call" and e["payload"].get("outcome") in SYSTEM_FAILURES
+        }
+        failed_turns += len(failed)
         for row in turn_latencies(evs):
+            if row["resposta_util_ms"] is not None and row["turn_id"] not in failed:
+                useful_clean.append(row["resposta_util_ms"])
             if row["primeiro_audio_ms"] is not None:
                 first_audio.append(row["primeiro_audio_ms"])
             if row["resposta_util_ms"] is not None:
@@ -220,6 +229,10 @@ def _indicators(sessions: list[dict], events: dict[str, list[dict]]) -> dict:
         "tempos_ms": {
             "primeiro_audio": dist(first_audio),
             "primeira_resposta_util": dist(useful, censurados=dict(censored)),
+            # Mesma métrica sem os turnos em que uma ferramenta falhou por sistema: nesses a resposta útil espera o
+            # timeout (5 s) e a nova tentativa, de propósito. As duas populações aparecem lado a lado, nunca
+            # misturadas em silêncio (R-35).
+            "primeira_resposta_util_sem_falha": dist(useful_clean, turnos_com_falha=failed_turns),
             "interrupcao": dist(interruptions),
         },
         "ferramentas_ms": {

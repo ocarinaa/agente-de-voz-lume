@@ -45,6 +45,11 @@ const DASH = "—";
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);
 const fmtInt = (v) => (isNum(v) ? NF0.format(v) : DASH);
 const fmtPct = (v) => (isNum(v) ? `${NF1.format(v * 100)}%` : DASH);
+function fmtClock(sec) {
+  const t = Math.max(0, Math.round(sec));
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+}
+
 function fmtMs(ms) {
   if (!isNum(ms)) return DASH;
   return ms < 1000 ? `${NF0.format(ms)} ms` : `${NF2.format(ms / 1000)} s`;
@@ -827,6 +832,10 @@ export function mountObservability(root) {
       <section class="kpis">
         ${timeCard("Primeiro áudio", T.primeiro_audio, null, "fim da fala → início da reprodução (navegador)")}
         ${timeCard("Primeira resposta útil", T.primeira_resposta_util, metas.primeira_resposta_util_p95, "sem mensagens de espera")}
+        ${T.primeira_resposta_util_sem_falha
+          ? timeCard("Resposta útil sem falha de ferramenta", T.primeira_resposta_util_sem_falha, metas.primeira_resposta_util_p95,
+              `exclui ${fmtInt(T.primeira_resposta_util_sem_falha.turnos_com_falha)} turnos com timeout, indisponibilidade ou resultado desconhecido`)
+          : ""}
         ${timeCard("Interrupção", T.interrupcao, metas.interrupcao_p95, "fala detectada → áudio parado")}
         <article class="card kpi"><div><h2>Esforço do cliente</h2>
           <p class="big">${fmtInt(E.turnos.p50)} <span class="unit">turnos (p50)</span></p>
@@ -1136,9 +1145,17 @@ export function mountObservability(root) {
       <section class="card flat rec">
         <h3 class="h3">${icon("wave")} Gravação do atendimento (como o cliente ouviu)</h3>
         ${d.gravacao?.url && !d.gravacao.descartada
-          ? html`<audio controls preload="none" src="${d.gravacao.url}"></audio>`
-          : html`<p class="note">${icon("eyeoff")} Gravação não disponível: indicadores de voz desta conversa não
-              foram observados por áudio.</p>`}
+          ? html`<audio controls preload="none" src="${d.gravacao.url}"></audio>${
+              d.gravacao.trechos_silenciados?.length
+                ? html`<p class="note">${icon("eyeoff")} Trecho silenciado por privacidade (o cliente falou uma senha ou um código):
+                    ${d.gravacao.trechos_silenciados.map(([a, b]) => `${fmtClock(a)}–${fmtClock(b)}`).join(", ")}.</p>`
+                : ""}`
+          : d.gravacao?.descartada
+            ? html`<p class="note">${icon("eyeoff")} Gravação descartada por privacidade: o cliente falou uma senha ou um
+                código (até o agente 1.2.8 a gravação inteira era descartada; desde o 1.2.9 só o trecho é silenciado, e o
+                descarte total fica para quando não dá para localizar o trecho). Os áudios por trecho continuam abaixo.</p>`
+            : html`<p class="note">${icon("eyeoff")} Gravação não disponível: indicadores de voz desta conversa não
+                foram observados por áudio.</p>`}
       </section>
 
       <div class="detail-grid">
@@ -1296,7 +1313,8 @@ export function mountObservability(root) {
         return html`<li class="it it-user"><div class="who">Você <span class="when">${fmtTime(it.ts)}</span></div>
           <div class="it-body"><p class="say">${it.texto || DASH}</p>
             <div class="meta">${it.fonte === "voz" ? html`${playBtn(it.audio, "a fala do cliente")}<span>voz · STT ${fmtMs(it.stt_ms)}</span>` : html`<span>digitado</span>`}
-              ${it.baixa_confianca ? html`<span class="pill tone-warn">${icon("alert")}<span>baixa confiança</span></span>` : ""}</div></div></li>`;
+              ${it.baixa_confianca ? html`<span class="pill tone-warn">${icon("alert")}<span>baixa confiança</span></span>` : ""}
+              ${it.stt_original ? html`<span class="pill tone-mute" title="O STT ouviu outra coisa e a aplicação corrigiu">${icon("info")}<span>STT ouviu “${it.stt_original}”</span></span>` : ""}</div></div></li>`;
       case "agente": {
         const pb = PLAYBACK_LABEL[it.reproducao] || (it.reproducao ? { label: it.reproducao, tone: "mute" } : { label: "sem registro de reprodução", tone: "mute" });
         return html`<li class="it it-agent"><div class="who">Lume <span class="when">${fmtTime(it.ts)}</span></div>
@@ -1307,7 +1325,9 @@ export function mountObservability(root) {
       case "ferramenta":
         return html`<li class="it it-tool">${icon("wrench")}<span class="mono"><b>${it.ferramenta}</b>(${Object.entries(it.argumentos || {})
           .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
-          .join(", ")})</span>${pill(OUTCOME, it.desfecho)}<span class="muted">${fmtMs(it.duracao_ms)}</span></li>`;
+          .join(", ")})</span>${pill(OUTCOME, it.desfecho)}<span class="muted">${fmtMs(it.duracao_ms)}</span>${
+          it.resultado ? html`<details class="tool-res"><summary>resultado recebido pelo modelo</summary><pre class="mono">${JSON.stringify(it.resultado, null, 1)}</pre></details>` : ""
+        }</li>`;
       case "fontes":
         return html`<li class="it it-src">${icon("book")}<span>Fontes: ${
           it.fontes?.length ? it.fontes.map((f) => html`<span class="chip mono">${typeof f === "string" ? f : f.id || JSON.stringify(f)}</span>`) : DASH

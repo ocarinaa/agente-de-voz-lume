@@ -189,10 +189,15 @@ def _guardrails(events: dict[str, list[dict]]) -> dict:
     }
 
 
+def _recording(evs: list[dict]) -> dict | None:
+    """Último registro da gravação da sessão: o arquivo salvo (talvez com trechos sensíveis silenciados) ou None
+    se o último evento foi o descarte (R-21)."""
+    last = next((e for e in reversed(evs) if e["type"] in ("recording_saved", "recording_discarded")), None)
+    return last["payload"] if last and last["type"] == "recording_saved" else None
+
+
 def _session_row(s: dict, evs: list[dict], ev: dict | None) -> dict:
-    rec = next((e["payload"].get("arquivo") for e in reversed(evs) if e["type"] == "recording_saved"), None)
-    if any(e["type"] == "recording_discarded" for e in evs):
-        rec = None
+    rec = (_recording(evs) or {}).get("arquivo")
     duration = None
     if s.get("ended_at"):  # mesmo relógio (servidor) nas duas pontas
         duration = round(
@@ -429,6 +434,7 @@ def _turns(events: list[dict]) -> list[dict]:
                         "texto": p.get("text"),
                         "stt_ms": p.get("stt_ms"),
                         "baixa_confianca": p.get("low_confidence"),
+                        "stt_original": p.get("stt_original"),  # antes da correção "dia N de <mês>"
                         "audio": f"/api/obs/audio/{p['audio_file']}" if p.get("audio_file") else None,
                         "ts": e["ts"],
                     }
@@ -458,6 +464,13 @@ def _turns(events: list[dict]) -> list[dict]:
                         "ts": e["ts"],
                     }
                 )
+            elif t == "tool_result":  # resultado sanitizado que o modelo recebeu, junto da chamada
+                call = next(
+                    (i for i in reversed(items) if i["tipo"] == "ferramenta" and i["ferramenta"] == p.get("tool")),
+                    None,
+                )
+                if call is not None and "resultado" not in call:
+                    call["resultado"] = p.get("resultado")
             elif t == "kb_retrieval":
                 items.append({"tipo": "fontes", "fontes": p.get("fontes", []), "bloqueados": p.get("bloqueados")})
             elif t == "guardrail":
@@ -499,9 +512,7 @@ def conversa(session_id: str) -> dict:
     s = rows[0]
     s["journeys"] = json.loads(s["journeys"]) if s.get("journeys") else []
     events = load_events(store, [session_id]).get(session_id, [])
-    rec = next((e["payload"] for e in reversed(events) if e["type"] == "recording_saved"), None)
-    if any(e["type"] == "recording_discarded" for e in events):  # dado sensível: a gravação foi apagada (R-21)
-        rec = None
+    rec = _recording(events)
     auto = store.execute(
         "SELECT s.run_id, s.global_status, s.criticas, s.dimensoes, r.label, r.evaluator_version, r.started_at"
         " FROM eval_scenarios s JOIN eval_runs r USING (run_id) WHERE s.session_id = ? ORDER BY r.started_at DESC",
@@ -522,7 +533,8 @@ def conversa(session_id: str) -> dict:
         },
         "gravacao": {
             "url": f"/api/obs/audio/{rec['arquivo']}" if rec and rec.get("arquivo") else None,
-            "descartada": any(e["type"] == "recording_discarded" for e in events),
+            "descartada": rec is None and any(e["type"] == "recording_discarded" for e in events),
+            "trechos_silenciados": (rec or {}).get("trechos_silenciados"),
         },
         "turnos": _turns(events),
         "avaliacao_automatica": {
@@ -637,6 +649,7 @@ def audio(rel: str) -> FileResponse:
     """Áudios gravados pela aplicação (fala do cliente, trechos do agente, gravação da sessão). Só dentro da pasta."""
     base = get_settings().audio_dir.resolve()
     path = (base / rel).resolve()
-    if not path.is_relative_to(base) or not path.is_file():
+    # a gravação bruta com fala sensível ainda não silenciada nunca sai do servidor (R-21)
+    if not path.is_relative_to(base) or not path.is_file() or path.name.endswith(".bruto.webm"):
         raise HTTPException(404, "áudio não encontrado")
     return FileResponse(path)

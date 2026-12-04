@@ -13,6 +13,7 @@ import functools
 import importlib.util
 import logging
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -175,6 +176,25 @@ ELEVENLABS_STT_URL = "https://api.elevenlabs.io/v1/speech-to-text"
 # o ruído do cenário V03 virou "bloqueio do cartão." com boa confiança, e a Lume perguntou qual cartão bloquear
 # (docs/analise_conversas_ao_vivo.md).
 KEYTERMS = ("Lume", "Platinum", "Essencial", "Gold")
+
+# "E a de outubro?" (pergunta curta pela fatura de outro mês) foi transcrita pelo Scribe como "Dia 10 de outubro.",
+# "Dia 5 de setembro.", "Dia de agosto.", "É dia outubro." em 6 falas das conversas de 04/12: "e a de" soa como
+# "dia de", e o Scribe ainda inventou o número do dia. A Lume pedia para completar ou repetia uma data que o cliente
+# não disse, e três dessas falas viraram um encaminhamento. Nenhuma jornada pede um dia como entrada, então a fala
+# que é SÓ "dia [N] de <mês>" vira a pergunta pelo mês, e o texto original fica no evento stt (stt_original).
+_MESES = "janeiro|fevereiro|marco|março|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro"
+_DIA_DE_MES = re.compile(
+    rf"^\s*(?:(?:e|é|a|e a)[,.]?\s+)*dia\s+(?:\d{{1,2}}\s+)?(?:de\s+)?({_MESES})\s*[.?!]*\s*$", re.IGNORECASE
+)
+_LETRA_SOLTA = re.compile(r"^\s*(?:[aeé][,.]?\s+)+(?:a\s+)?de\s+(" + _MESES + r")\s*[.?!]*\s*$", re.IGNORECASE)
+
+
+def corrigir_mes_curto(texto: str) -> str:
+    """'Dia 10 de outubro.' / 'É dia outubro.' / 'A, E, A de outubro.' -> 'E a de outubro?'. Outras falas: iguais."""
+    m = _DIA_DE_MES.match(texto) or _LETRA_SOLTA.match(texto)
+    return f"E a de {m.group(1).lower()}?" if m else texto
+
+
 PERMANENT_HTTP = {401, 402, 403, 404, 422}
 
 
@@ -194,7 +214,11 @@ class ElevenLabsSTT:
 
         self.settings = settings
         self.model = settings.elevenlabs_stt_model
-        self._client = httpx.Client(timeout=httpx.Timeout(timeout_s, connect=2.0))
+        # keepalive_expiry: o padrão do httpx (5 s) fecha a conexão entre uma fala e outra, e cada fala pagava de
+        # novo o TCP + TLS até a ElevenLabs (~200 a 400 ms). 120 s mantém a conexão entre os turnos.
+        self._client = httpx.Client(
+            timeout=httpx.Timeout(timeout_s, connect=2.0), limits=httpx.Limits(keepalive_expiry=120)
+        )
 
     def transcribe(self, pcm16: bytes, sample_rate: int = STT_SAMPLE_RATE) -> Transcription:
         import httpx

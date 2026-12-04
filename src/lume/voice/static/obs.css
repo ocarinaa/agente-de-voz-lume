@@ -262,6 +262,9 @@
 .it .meta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--text-3); margin-top: 2px; }
 .it .meta .icon-btn { width: 26px; height: 26px; margin-left: -4px; }
 .it-tool, .it-src, .it-guard, .it-conf { padding: 6px 10px; border-radius: 8px; background: #0c0c0c; border: 1px solid #171717; }
+.tool-res { flex-basis: 100%; }
+.tool-res summary { cursor: pointer; color: var(--text-2); }
+.tool-res pre { margin: 6px 0 0; max-height: 260px; overflow: auto; font-size: 12px; white-space: pre-wrap; }
 .it-guard { border-color: rgba(255, 98, 0, 0.35); }
 .turn-f { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #191919; font-size: 12px; color: var(--text-2); }
 .turn-f .i { width: 14px; height: 14px; vertical-align: -2px; }

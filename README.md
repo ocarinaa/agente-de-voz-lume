@@ -58,7 +58,8 @@ Em outro terminal, o servidor de voz (porta 8000):
 uv run lume serve
 ```
 
-Abra `http://127.0.0.1:8000`, escolha a cliente (Mariana: 2 cartões; Rafael: 1 cartão), clique em
+Abra `http://127.0.0.1:8000`, escolha quem é atendido (Mariana: 2 cartões; Rafael: 1 cartão; Helena: 3 cartões, dois Essencial, um
+deles já bloqueado em novembro, e uma fatura vencida sem pagamento), clique em
 **Iniciar atendimento** e fale. **Encerrar atendimento** fecha a sessão. A identidade vem dessa escolha, que faz o
 papel da sessão autenticada; dizer outro nome na conversa não muda nada.
 

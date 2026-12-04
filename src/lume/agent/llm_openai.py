@@ -217,6 +217,7 @@ class OpenAICompatBackend:
         self.settings = settings or get_settings()
         self.name = self.settings.llm_provider
         if client is None:
+            import httpx
             from openai import AsyncOpenAI
 
             key = self.settings.llm_api_key
@@ -225,6 +226,12 @@ class OpenAICompatBackend:
                 base_url=self.settings.llm_base_url,
                 timeout=self.settings.llm_timeout_s,
                 max_retries=1,
+                # O padrão do httpx fecha a conexão ociosa depois de 5 s; entre dois turnos (10 a 15 s) a primeira
+                # chamada do turno reabria TCP + TLS: 450 a 720 ms até o 1º token contra 280 a 310 ms com a
+                # conexão mantida (medido na Cerebras em 04/12).
+                http_client=httpx.AsyncClient(
+                    timeout=self.settings.llm_timeout_s, limits=httpx.Limits(keepalive_expiry=120)
+                ),
             )
         self.client = client
 

@@ -22,6 +22,14 @@ Emit = Callable[[str, dict], None]
 LOCAL_TOOLS = {"propor_bloqueio", "buscar_conhecimento"}  # executadas na aplicação, sem chamar a API
 
 
+def summarize_result(name: str, result: dict) -> dict:
+    """Resultado para o log: igual ao do modelo, mas a busca guarda só os ids e títulos dos trechos (o texto
+    está na base versionada pelo kb_version)."""
+    if name == "buscar_conhecimento":
+        return {**result, "fontes": [{"id": f["id"], "titulo": f.get("titulo")} for f in result.get("fontes", [])]}
+    return result
+
+
 class ToolExecutor:
     def __init__(self, bank: BankClient, kb: KnowledgeBase, emit: Emit) -> None:
         self.bank, self.kb, self.emit = bank, kb, emit
@@ -32,21 +40,23 @@ class ToolExecutor:
     async def run(self, st: SessionState, name: str, args: Any, card: Card | None) -> tuple[dict, bool]:
         """Retorna (resultado para o modelo, is_error)."""
         handler = getattr(self, f"_{name}")
-        if name not in LOCAL_TOOLS:
-            return await handler(st, args, card)  # ferramentas da API registram o próprio tool_call
         t0 = time.perf_counter()
         result, is_error = await handler(st, args, card)
-        self.emit(
-            "tool_call",
-            {
-                "tool": name,
-                "args": args.model_dump(),
-                "outcome": "erro" if is_error else "ok",
-                "duration_ms": round((time.perf_counter() - t0) * 1000, 1),
-                "attempts": 1,
-                "local": True,
-            },
-        )
+        if name in LOCAL_TOOLS:  # as ferramentas da API registram o próprio tool_call (com tentativas e HTTP)
+            self.emit(
+                "tool_call",
+                {
+                    "tool": name,
+                    "args": args.model_dump(),
+                    "outcome": "erro" if is_error else "ok",
+                    "duration_ms": round((time.perf_counter() - t0) * 1000, 1),
+                    "attempts": 1,
+                    "local": True,
+                },
+            )
+        # O resultado que o modelo recebeu fica nos eventos (o mesmo JSON curto, já sem ids internos; o store
+        # ainda mascara dados sensíveis). É a evidência para conferir a fala transacional contra a API (R-20, R-39).
+        self.emit("tool_result", {"tool": name, "is_error": is_error, "resultado": summarize_result(name, result)})
         return result, is_error
 
     def _log(self, name: str, args: dict, out: ToolOutcome, extra: dict | None = None) -> None:
@@ -227,6 +237,21 @@ class ToolExecutor:
     async def _consultar_operacao(self, st: SessionState, args, card: Card) -> tuple[dict, bool]:
         op = st.last_operation(card.final)
         if op is None:
+            # Nenhuma operação nesta sessão: procura a última do cartão na API (ex.: o cliente fechou a página no
+            # meio do bloqueio e voltou numa sessão nova). Sem operação lá também, informa só a situação do cartão.
+            out = await self.bank.request(
+                "GET", "/operacoes", cliente_id=st.cliente_id, params={"cartao_id": card.cartao_id}
+            )
+            self._log("consultar_operacao", {"final": card.final, "motivo": "ultima_do_cartao"}, out)
+            if out.status == "ok" and (out.data or {}).get("cartao_id") == card.cartao_id:
+                d = out.data or {}
+                if d.get("protocolo"):
+                    st.ledger.protocols.add(d["protocolo"])
+                if d.get("status") == "concluida":
+                    card.status = "bloqueado"
+                return {"status": d.get("status"), "cartao": card.label(), "protocolo": d.get("protocolo")}, False
+            if out.status not in ("ok", "erro"):
+                return self._failure(out)
             return {"status": "sem_operacao", "cartao": card.label(), "status_cartao": card.status}, False
         await self._refresh(st, op, card, "consultar_operacao")
         return {"status": op.status, "cartao": card.label(), "protocolo": op.protocolo}, False

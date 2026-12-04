@@ -152,7 +152,8 @@ class ElevenLabsTTS:
         headers = {"xi-api-key": self._api_key.get_secret_value()}
         carry = b""  # byte solto: um chunk HTTP pode cortar uma amostra de 16 bits ao meio
         if self._client is None:  # criado no event loop que vai usá-lo
-            self._client = httpx.AsyncClient(timeout=self._timeout)
+            # conexão mantida entre turnos (o padrão do httpx fecha depois de 5 s ociosa)
+            self._client = httpx.AsyncClient(timeout=self._timeout, limits=httpx.Limits(keepalive_expiry=120))
         try:
             async with self._client.stream(
                 "POST",
