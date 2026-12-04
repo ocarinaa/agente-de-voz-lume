@@ -132,8 +132,6 @@ Filtros de origem (ao vivo, eval, simulação, replay; uma por vez), período, j
 barra ou linha problemática abre a conversa com a evidência. Se `DASHBOARD_PASSWORD` estiver preenchido no `.env`,
 a API pede a senha.
 
-O painel Streamlit anterior continua disponível (`uv run lume painel`, porta 8501) até ser aposentado.
-
 ## Testes
 
 ```powershell
@@ -156,7 +154,6 @@ src/lume/
   voice/          servidor WebSocket, STT, TTS, pronúncia (fala.py) e o cliente web (HTML + JS, VAD, orbe WebGL)
   observability/  eventos correlacionados (SQLite), OpenTelemetry, mascaramento, métricas, API da Observabilidade
   evals/          catálogo, avaliadores, runner, driver de áudio (Playwright), WER
-  dashboard.py    painel Streamlit
 evals/scenarios/  24 cenários YAML        evals/results/  resultados versionados
-tests/            testes automatizados    docs/           decisões, fluxo, catálogo, antes/depois
+tests/            testes automatizados    docs/           decisões, fluxo, catálogo, antes/depois, revisão humana
 ```

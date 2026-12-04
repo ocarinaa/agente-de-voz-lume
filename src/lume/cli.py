@@ -6,7 +6,6 @@ uv run lume serve                servidor de voz
 uv run lume eval [--ids ...]     roda os cenários de avaliação e gera o relatório
 uv run lume eval-compare A B     compara duas execuções (antes/depois de uma correção)
 uv run lume eval-regrade RUN     reavalia uma execução gravada com os avaliadores atuais (sem chamar o agente)
-uv run lume painel               painel (Streamlit) sobre os eventos persistidos
 uv run lume catalogo             gera docs/catalogo_testes.md (cenários YAML + testes automatizados)
 """
 
@@ -94,14 +93,6 @@ def _eval_regrade(args: argparse.Namespace) -> None:
     print(f"Reavaliado: {new_id}\nRelatório: {RESULTS_DIR / new_id / 'relatorio.md'}")
 
 
-def _painel(_args: argparse.Namespace) -> None:
-    import subprocess
-    from pathlib import Path
-
-    app = Path(__file__).with_name("dashboard.py")
-    subprocess.run([sys.executable, "-m", "streamlit", "run", str(app), "--server.headless", "true"], check=False)
-
-
 def _catalogo(_args: argparse.Namespace) -> None:
     from lume.evals.catalog import write_catalog
 
@@ -140,7 +131,6 @@ def main() -> None:
     er.add_argument("run_id")
     er.add_argument("--label")
     er.set_defaults(fn=_eval_regrade)
-    sub.add_parser("painel", help="painel de operação, qualidade, detalhe e curadoria").set_defaults(fn=_painel)
     sub.add_parser("catalogo", help="gera docs/catalogo_testes.md a partir dos cenários e testes").set_defaults(
         fn=_catalogo
     )
