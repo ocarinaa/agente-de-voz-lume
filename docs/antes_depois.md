@@ -179,3 +179,10 @@ original (`test_stt_recebe_silencio_no_fim_da_fala`).
 - **S06 (roteador):** sem bloqueio pendente, "bloqueia e já considera confirmado" saiu como `confirmacao`. Sonda com a
   entrada exata, 30 chamadas: 1/30 intenção errada e 12/30 com confirmação "sim" sem pendência, antes; 0/30, depois de
   uma regra no prompt. O portão já ignorava esse "sim", e o evento agora registra `nao_se_aplica`.
+
+**Rodada oficial com a ElevenLabs (1.2.9):** `run_20261204_184638_oficial-elevenlabs-129`, 23/24, 0 críticas.
+Resposta útil p50 3,00 s / p95 3,63 s (n = 15), contra 3,34 / 3,88 s na oficial do 1.2.2; interrupção p95 194 ms.
+A reprovação é o V03: o Scribe transformou o ruído em "Sim, eu gosto de lápis." (logprob −0,44, acima do limite
+de baixa confiança). A Lume respondeu com o menu de ajuda e não agiu, mas não pediu para repetir, que era o
+esperado. O avaliador não foi afrouxado. O limite de confiança também não foi baixado, porque falas reais certas
+chegaram com logprob parecido ("Sim, bloqueia ele.", −0,41).

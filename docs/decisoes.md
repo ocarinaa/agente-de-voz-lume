@@ -104,19 +104,17 @@ não mede sotaque. Toda reprovação é lida na evidência antes de virar "bug d
 
 ## 5. Limitações conhecidas
 
-- **Voz da "cliente" nos evals:** é sintética (Piper) e limpa. Sotaque, ruído e microfone real só são cobertos
-  na revisão humana.
+- **Voz da "cliente" nos evals:** sintética e limpa; ruído, microfone e eco reais só na revisão humana. No
+  alto-falante, o cancelamento de eco do navegador apaga o começo da fala dita por cima da Lume ("e a" em −70 dB).
 - **WER:** o avaliador re-transcreve o áudio do agente com o Whisper local, não com o Scribe do produto: os evals
   continuam comparáveis entre rodadas, e um erro sistemático de um STT não se anula no outro.
 - **Retenção do áudio no provedor:** a retenção zero do Scribe (`enable_logging=false`) é só do plano Enterprise.
   A fala do cliente segue a retenção padrão da ElevenLabs; senha e código ditos são mascarados no texto e o
   áudio dessa fala não é guardado localmente.
-- **Fim de turno:** depende do VAD + heurística de frase pendurada (sem modelo semântico de fim de turno).
-  O VAD espera 0,6 s de silêncio (era 0,8 s), e esse tempo entra na latência medida.
+- **Fim de turno:** VAD (0,6 s de silêncio, entra na latência) + heurística de frase pendurada, sem modelo semântico.
 - **Latência:** primeira resposta útil p50 2,8 s e p95 3,6 s (n = 17) na rodada `final-129d` (1.2.9); era 3,8 /
   4,5 s no 1.2.8 (keepalive nas conexões, VAD em 0,6 s, espera em 3,5 s; ver [antes_depois.md](antes_depois.md)).
-  Ao vivo (rodada 3, 1.2.8): p95 6,45 s com tudo e 4,7 s sem os turnos com falha de ferramenta; o painel mostra
-  os dois. Piso estrutural: ~0,6 s de VAD, ~0,5 s de STT e duas chamadas ao LLM antes da 1ª frase.
+  Piso estrutural: ~0,6 s de VAD, ~0,5 s de STT e duas chamadas ao LLM antes da 1ª frase.
 - **Amostra:** 10 cenários de áudio dão n pequeno; os percentis servem para investigar, não para benchmark.
 - **Escala:** um processo e SQLite atendem o protótipo local, não produção. A identidade é simulada pela escolha
   na tela inicial.

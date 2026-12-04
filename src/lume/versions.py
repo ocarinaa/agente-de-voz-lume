@@ -39,6 +39,8 @@ from pathlib import Path
 #        maioria das vezes ela atrasava uma resposta que chegava logo depois); terceira cliente (Helena, 3 cartões)
 #        rodada final-129c: "o bloqueio feito por aqui é definitivo" não é anúncio (J06); sem bloqueio pendente o
 #        roteador não marca confirmação (S06; sonda de 30: 13/30 rótulos errados → 0/30)
+#        depois da final-129d (vale para a oficial-elevenlabs-129): no navegador, a voz da Lume cai para 5% (era 15%)
+#        na detecção da fala do cliente; o cancelamento de eco apagava o começo da fala dita por cima
 AGENT_VERSION = "1.2.9"
 # 1.1: alvos de tempo informativos; dimensão parcial = não observado; completude do áudio
 # 1.2: bloqueio recusado pela API não conta como cartão errado (F03); desconexão do cliente não é silêncio (F04);

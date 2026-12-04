@@ -49,7 +49,11 @@ const MIN_SPEECH_MS = 250;
 // Áudio anterior ao início detectado que vai junto para o STT (não corta a primeira sílaba).
 const PRE_SPEECH_PAD_MS = 400;
 
-const DUCK_GAIN = 0.15; // volume do agente enquanto a fala do cliente ainda não foi confirmada
+// Volume do agente enquanto a fala do cliente ainda não foi confirmada. Era 0,15. Nas conversas de 04/12, no
+// alto-falante do notebook, o cancelamento de eco do navegador apagou o começo de falas ditas por cima ("e a de
+// setembro" chegou como "Dia de setembro", com o "e a" em −70 dB). Com menos eco, a supressão libera a voz do
+// cliente mais cedo, e para quem fala a Lume "cala" já na detecção. Se for ruído (misfire), o volume volta.
+const DUCK_GAIN = 0.05;
 const DUCK_RAMP_S = 0.02; // ducking em ~20 ms
 const RESTORE_RAMP_S = 0.08; // volta ao volume normal após um misfire
 const PLAYBACK_LEAD_S = 0.03; // folga ao (re)iniciar a fila de reprodução vazia
