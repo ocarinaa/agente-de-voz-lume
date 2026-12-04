@@ -39,6 +39,7 @@ from lume.bank.seed import CARTOES as SEED_CARTOES
 from lume.bank.seed import CLIENTES as SEED_CLIENTES
 from lume.config import get_settings
 from lume.kb.retriever import get_kb
+from lume.observability.acoes import registrar_estado_final
 from lume.observability.api import router as observability_router
 from lume.observability.store import EventStore, mask_text
 from lume.observability.telemetry import setup_tracing
@@ -347,6 +348,7 @@ class VoiceSession:
         finally:
             await self._cancel_turn()
             await self.conv.drain()  # operação em andamento termina antes do encerramento ser registrado
+            await registrar_estado_final(self.conv)  # prova do resultado final no banco (R-39)
             result = await self.conv.end(end_reason)
             with contextlib.suppress(Exception):
                 await self.send_json({"type": "session_ended", "resolution": result["resolution"]})

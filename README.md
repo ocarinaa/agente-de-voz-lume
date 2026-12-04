@@ -130,6 +130,10 @@ persistidos (`/api/obs`, somente leitura):
   × detecção posterior e comparação de execuções (antes/depois).
 - **Conversas**: lista filtrável; o detalhe tem gravação, áudio por trecho, transcrição, roteamento, ferramentas,
   fontes, guardrails, tempos, avaliação automática e a **Curadoria humana** (gravada à parte da automática).
+- **Banco e ações**: o banco simulado agora (cartões com situação inicial × atual, bloqueios e encaminhamentos com o
+  atendimento que os pediu, falhas injetadas ativas, botão **Zerar banco**) e a lista do que o agente fez: cada
+  ferramenta pedida pelo modelo, a decisão da aplicação, o resultado e a conferência com o banco. O estado do banco
+  do cliente é gravado no fim de cada atendimento (evento `estado_final_banco`) e aparece no detalhe da conversa.
 
 Filtros de origem (ao vivo, eval, simulação, replay; uma por vez), período, jornada e versão. Qualquer ponto,
 barra ou linha problemática abre a conversa com a evidência. Se `DASHBOARD_PASSWORD` estiver preenchido no `.env`,

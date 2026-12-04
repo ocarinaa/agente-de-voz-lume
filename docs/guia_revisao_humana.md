@@ -11,16 +11,19 @@ Tempo: cerca de 8 minutos por conversa. Use fone e um lugar silencioso.
 
 ---
 
-## Antes de começar: guarde o estado do banco de cada conversa
+## Onde ver o que a Lume fez e o estado do banco
 
-O banco simulado é zerado antes de cada conversa. **Antes de zerar**, guarde como ele ficou, porque é a prova do
-"estado final" (o enunciado verifica o estado final das operações):
+Não é preciso guardar nada à mão. Quando cada atendimento termina, a aplicação grava o estado do banco daquele
+cliente (cartões, bloqueios, encaminhamentos). Em **Observabilidade → Conversas → (a conversa)**:
 
-```powershell
-$s = Invoke-RestMethod http://127.0.0.1:8100/__control/state; $s.cartoes | Format-Table final, produto, status; $s.operacoes | Format-Table final, status, protocolo; $s.encaminhamentos | Format-Table motivo, protocolo
-```
+- **O que o agente fez neste atendimento**: cada ferramenta que o modelo pediu, com os argumentos, a decisão da
+  aplicação (permitida ou negada, e por qual regra), o resultado que o modelo recebeu e a **conferência com o
+  banco** ("Confere com o banco" ou "Diverge do banco"). Também aparecem as perguntas de confirmação ouvidas, as
+  decisões sobre a confirmação e os guardrails que barraram alguma frase.
+- **Estado do banco no fim do atendimento**: situação inicial × final de cada cartão, com protocolo.
 
-Tire um print do resultado ou cole no comentário da revisão "Global". Só depois rode o reset.
+A aba **Banco e ações** mostra o banco agora, com o botão **Zerar banco**, e a lista de ações de todos os
+atendimentos filtrados.
 
 ---
 

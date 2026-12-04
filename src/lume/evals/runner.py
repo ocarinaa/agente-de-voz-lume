@@ -87,6 +87,7 @@ async def run_text(cen: Cenario, run_id: str, store: EventStore, bank: BankContr
     from lume.agent.bank_client import BankClient
     from lume.agent.orchestrator import Conversation
     from lume.kb.retriever import get_kb
+    from lume.observability.acoes import registrar_estado_final
 
     s = get_settings()
     conv = Conversation(
@@ -129,6 +130,7 @@ async def run_text(cen: Cenario, run_id: str, store: EventStore, bank: BankContr
         if conv.state.ended:
             break
     await conv.drain(DRAIN_TIMEOUT_S)  # ferramentas blindadas terminam antes de lermos o estado final
+    await registrar_estado_final(conv)
     await conv.end(reason)
     await conv.bank.aclose()
     return conv.state.session_id

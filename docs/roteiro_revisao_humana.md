@@ -26,11 +26,8 @@ guardrails e os tempos. Para os dados saírem completos e comparáveis:
 1. **Zere o banco antes de cada conversa** (os cartões voltam ao estado inicial; o 8813 da Helena continua
    bloqueado desde novembro, porque isso faz parte dos dados):
 
-   ```powershell
-   Invoke-RestMethod -Method Post http://127.0.0.1:8100/__control/reset
-   ```
-
-   Antes de zerar, guarde o estado da conversa anterior (comando no início do guia).
+   No app: **Observabilidade → Banco e ações → Zerar banco**. Não é preciso guardar o estado antes: a aplicação
+   grava o estado do banco no fim de cada atendimento, e ele aparece no detalhe da conversa.
 2. **Uma conversa = um atendimento.** Comece em **Iniciar atendimento** e termine em **Encerrar atendimento**. A
    única exceção é a conversa 6, que fecha a aba de propósito.
 3. **Anote o horário de início de cada conversa** (ex.: "conversa 3: 15h40"). É assim que achamos cada uma em

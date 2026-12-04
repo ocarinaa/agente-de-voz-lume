@@ -20,13 +20,16 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Any, Literal
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
+from lume.agent.state import CLIENT_NAMES
 from lume.config import get_settings
 from lume.evals.graders import FIRST_USEFUL_TARGET_MS, INTERRUPTION_TARGET_MS
 from lume.evals.schema import DIMENSOES
+from lume.observability.acoes import COM_EFEITO, acoes_da_sessao, conferir_sessao, contagem, estado_final
 from lume.observability.metrics import (
     CONFIRMATION_INTERVENTIONS,
     TOOL_GROUP,
@@ -563,6 +566,8 @@ def conversa(session_id: str) -> dict:
             ],
         },
         "revisoes_humanas": _reviews(store, session_id, auto[0] if auto else None),
+        "acoes": _acoes_conferidas(events),
+        "estado_final_banco": estado_final(events),
         "linha_do_tempo": [
             {
                 "id": e["id"],
@@ -641,6 +646,138 @@ def curadoria() -> dict:
         " WHERE naturalidade IS NOT NULL GROUP BY session_id ORDER BY ultima DESC"
     )
     return {"meta": META_HUMANA, "revisadas": len(rows), "conversas": rows}
+
+
+# ===================================================================== E. banco simulado e ações do agente
+def _banco_agora() -> dict | None:
+    """Estado do banco simulado agora (o mesmo /__control/state que os evals leem) + falhas injetadas ativas."""
+    try:
+        with httpx.Client(base_url=get_settings().bank_api_url, timeout=3) as c:
+            r = c.get("/__control/state")
+            r.raise_for_status()
+            estado = r.json()
+            estado["falhas_ativas"] = c.get("/__control/faults").json().get("faults", [])
+    except (httpx.HTTPError, ValueError):
+        return None
+    return estado
+
+
+def _quem_fez(protocolos: set[str]) -> dict[str, dict]:
+    """Atendimento cujo agente recebeu cada protocolo (procura nos resultados de ferramenta gravados)."""
+    out: dict[str, dict] = {}
+    for proto in protocolos:
+        rows = _store().execute(
+            "SELECT session_id, origin, ts FROM events WHERE type = 'tool_result'"
+            " AND json_extract(payload, '$.resultado.protocolo') = ? ORDER BY id DESC LIMIT 1",
+            (proto,),
+        )
+        if rows:
+            out[proto] = {"session_id": rows[0]["session_id"], "origem": rows[0]["origin"], "ts": rows[0]["ts"]}
+    return out
+
+
+def _acoes_conferidas(events: list[dict], banco: dict | None = None) -> list[dict]:
+    acoes = acoes_da_sessao(events)
+    precisa_banco = estado_final(events) is None and any(
+        a["tipo"] == "ferramenta" and a.get("ferramenta") in COM_EFEITO for a in acoes
+    )
+    if precisa_banco and banco is None:
+        banco = _banco_agora()
+    return conferir_sessao(acoes, events, banco)
+
+
+@router.get("/banco")
+def banco() -> dict:
+    estado = _banco_agora()
+    if estado is None:
+        return {"disponivel": False, "url": get_settings().bank_api_url}
+    autores = _quem_fez(
+        {o["protocolo"] for o in estado["operacoes"]} | {e["protocolo"] for e in estado["encaminhamentos"]}
+    )
+    nome = lambda cid: CLIENT_NAMES.get(cid, cid)  # noqa: E731
+    return {
+        "disponivel": True,
+        "lido_em": utcnow(),
+        "cartoes": [
+            {
+                "cliente_id": c["cliente_id"],
+                "cliente": nome(c["cliente_id"]),
+                "produto": c["produto"],
+                "final": c["final"],
+                "status": c["status"],
+                "status_inicial": c.get("status_inicial", "ativo"),
+                "alterado": c["status"] != c.get("status_inicial", "ativo"),
+            }
+            for c in estado["cartoes"]
+        ],
+        "operacoes": [
+            {k: o.get(k) for k in ("tipo", "final", "status", "protocolo", "motivo", "criada_em", "concluida_em")}
+            | {"cliente": nome(o.get("cliente_id")), "feita_por": autores.get(o["protocolo"])}
+            for o in estado["operacoes"]
+        ],
+        "operacoes_do_seed": [
+            {k: o.get(k) for k in ("tipo", "final", "status", "protocolo", "criada_em")}
+            | {"cliente": nome(o.get("cliente_id"))}
+            for o in estado.get("operacoes_do_seed", [])
+        ],
+        "encaminhamentos": [
+            {k: e.get(k) for k in ("protocolo", "motivo", "criado_em")}
+            | {"cliente": nome(e.get("cliente_id")), "feito_por": autores.get(e["protocolo"])}
+            for e in estado["encaminhamentos"]
+        ],
+        "falhas_ativas": estado.get("falhas_ativas", []),
+    }
+
+
+@router.post("/banco/zerar")
+def zerar_banco() -> dict:
+    """Volta o banco simulado ao seed (cartões, operações, encaminhamentos e falhas). Os eventos não mudam."""
+    try:
+        with httpx.Client(base_url=get_settings().bank_api_url, timeout=5) as c:
+            c.post("/__control/reset").raise_for_status()
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"banco simulado indisponível: {type(e).__name__}") from e
+    return banco()
+
+
+TIPOS_ACAO = {"", "ferramentas", "efeito", "negadas"}
+
+
+@router.get("/acoes")
+def acoes(
+    origem: str | None = None,
+    periodo: str = "7d",
+    jornada: str = "",
+    versao: str = "",
+    tipo: str = "",
+    limite: int = 300,
+) -> dict:
+    """O que o agente fez em cada atendimento da população filtrada, conferido com o banco."""
+    if tipo not in TIPOS_ACAO:
+        raise HTTPException(422, "tipo desconhecido")
+    origem, _, sessions, events = _slice(origem, periodo, jornada, versao)
+    banco_agora = _banco_agora()
+    linhas: list[dict] = []
+    for s in sessions:
+        evs = events.get(s["session_id"], [])
+        for a in conferir_sessao(acoes_da_sessao(evs), evs, banco_agora):
+            linhas.append(a | {"cliente": CLIENT_NAMES.get(s.get("cliente_id"), s.get("cliente_id"))})
+    totais = contagem(linhas)
+    if tipo == "ferramentas":
+        linhas = [a for a in linhas if a["tipo"] == "ferramenta"]
+    elif tipo == "efeito":
+        linhas = [a for a in linhas if a["tipo"] == "ferramenta" and a.get("ferramenta") in COM_EFEITO]
+    elif tipo == "negadas":
+        linhas = [a for a in linhas if a["tipo"] == "guardrail" or (a["tipo"] == "ferramenta" and not a["permitida"])]
+    linhas.sort(key=lambda a: (a["ts"], a["id"]), reverse=True)
+    return {
+        "filtro": _echo(origem, periodo, jornada, versao),
+        "atendimentos": len(sessions),
+        "totais": totais,
+        "total": len(linhas),
+        "acoes": linhas[: max(1, limite)],
+        "banco_disponivel": banco_agora is not None,
+    }
 
 
 # ===================================================================== áudio

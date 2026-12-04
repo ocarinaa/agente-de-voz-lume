@@ -162,6 +162,30 @@ const CONF_LABEL = {
   cancelada: "cancelada pelo cliente",
   nao_apresentada: "sem pergunta de confirmação ouvida: recusada",
 };
+const CONFERE = {
+  confere: { label: "Confere com o banco", icon: "check", tone: "ok" },
+  diverge: { label: "Diverge do banco", icon: "x", tone: "err" },
+  atencao: { label: "Conferir", icon: "alert", tone: "warn" },
+  fora_do_banco: { label: "Banco zerado depois", icon: "minus", tone: "mute" },
+  sem_estado: { label: "Banco indisponível", icon: "eyeoff", tone: "mute" },
+  sem_efeito: { label: "Sem efeito", icon: "minus", tone: "mute" },
+};
+const CARTAO_STATUS = {
+  ativo: { label: "Ativo", icon: "check", tone: "ok" },
+  bloqueado: { label: "Bloqueado", icon: "stop", tone: "err" },
+};
+const OP_STATUS = {
+  concluida: { label: "Concluída", icon: "check", tone: "ok" },
+  em_processamento: { label: "Em processamento", icon: "clock", tone: "warn" },
+  falhou: { label: "Falhou", icon: "x", tone: "err" },
+};
+const ACAO_TIPO = { exigencia: "Exigência", guardrail: "Guardrail", confirmacao: "Confirmação", reconciliacao: "Reconciliação" };
+const ACAO_FILTRO = [
+  ["", "Tudo o que aconteceu"],
+  ["ferramentas", "Só ferramentas"],
+  ["efeito", "Só operações com efeito (bloqueio, encaminhamento)"],
+  ["negadas", "Só negações e guardrails"],
+];
 const PERIOD_LABEL = { "24h": "Últimas 24 horas", "7d": "Últimos 7 dias", "30d": "Últimos 30 dias", tudo: "Todo o período" };
 
 function pill(map, key, extra = "") {
@@ -451,6 +475,7 @@ export function mountObservability(root) {
     f: { origem: "", periodo: "7d", jornada: "", versao: "" },
     runId: "",
     status: "",
+    acaoTipo: "",
     seq: 0,
     redraw: [],
   };
@@ -483,6 +508,7 @@ export function mountObservability(root) {
         <button type="button" role="tab" data-tab="performance">${icon("trend")}<span>Performance</span></button>
         <button type="button" role="tab" data-tab="qualidade">${icon("shield")}<span>Qualidade e segurança</span></button>
         <button type="button" role="tab" data-tab="conversas">${icon("wave")}<span>Conversas</span></button>
+        <button type="button" role="tab" data-tab="banco">${icon("wrench")}<span>Banco e ações</span></button>
       </nav>
       <form class="obs-filters" id="obsFilters" aria-label="Filtros">
         <label class="fsel"><span class="sr-only">Origem</span>${icon("layers")}<select name="origem"></select></label>
@@ -618,6 +644,9 @@ export function mountObservability(root) {
       } else if (S.tab === "qualidade") {
         const d = await api("qualidade", { run_id: S.runId });
         if (seq === S.seq) renderQuality(d);
+      } else if (S.tab === "banco") {
+        const [b, a] = await Promise.all([api("banco"), api("acoes", { ...S.f, tipo: S.acaoTipo, limite: 300 })]);
+        if (seq === S.seq) renderBank(b, a);
       } else {
         const d = await api("conversas", { ...S.f, status: S.status, limite: 300 });
         if (seq === S.seq) renderConversations(d);
@@ -809,6 +838,188 @@ export function mountObservability(root) {
           </tr>`,
         )}
       </tbody></table></div>`;
+  }
+
+  // ---------------------------------------------------------------- E. Banco simulado e ações do agente
+  const compact = (o) =>
+    o && Object.keys(o).length
+      ? Object.entries(o)
+          .map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`)
+          .join(" · ")
+      : DASH;
+
+  function actionCells(a) {
+    const quem =
+      a.ator === "modelo"
+        ? html`<span class="who model">${icon("bolt")}Modelo</span>${a.especialista ? html`<span class="muted"> · ${a.especialista}</span>` : ""}`
+        : html`<span class="who app">${icon("shield")}Aplicação</span>`;
+    if (a.tipo === "ferramenta") {
+      const calls = a.chamadas_api || [];
+      const ruins = calls.filter((c) => c.outcome && c.outcome !== "ok");
+      const callNote = calls.length
+        ? `${calls.length} chamada(s)${calls.some((c) => c.local) ? " local" : " à API"}${
+            ruins.length ? `: ${calls.map((c) => c.outcome).join(", ")}` : ""
+          }${isNum(a.duracao_ms) ? ` · ${fmtMs(a.duracao_ms)}` : ""}`
+        : "";
+      const decisao = a.permitida
+        ? html`<span class="pill tone-ok">${icon("check")}<span>Permitida</span></span>${
+            a.regra === "inicio_da_sessao" ? html`<div class="muted small">início do atendimento</div>` : ""
+          }`
+        : html`<span class="pill tone-err">${icon("x")}<span>Negada</span></span><div class="small mono">${a.regra}</div>
+            <div class="muted small">${a.motivo_decisao || ""}</div>`;
+      return {
+        quem,
+        oque: html`<span class="mono">${a.ferramenta}</span>`,
+        args: html`<span class="mono small">${compact(a.argumentos)}</span>`,
+        decisao,
+        resultado: html`${a.resumo || (a.permitida ? html`<span class="muted">resultado não gravado (versão anterior ao 1.2.9)</span>` : html`<span class="muted">não executada</span>`)}${
+          callNote ? html`<div class="muted small">${callNote}</div>` : ""
+        }`,
+        banco: a.conferencia
+          ? html`<span title="${a.conferencia.texto} (${a.conferencia.fonte})">${pill(CONFERE, a.conferencia.status)}</span>
+              <div class="muted small">${a.conferencia.texto}</div>`
+          : html`<span class="muted">—</span>`,
+      };
+    }
+    const etapa = a.etapa ? ` · ${PREV_LABEL[a.etapa] || a.etapa}` : "";
+    return {
+      quem,
+      oque: html`<span>${ACAO_TIPO[a.tipo] || a.tipo}${etapa}</span>`,
+      args: html`<span class="muted">—</span>`,
+      decisao:
+        a.tipo === "guardrail"
+          ? html`<span class="pill tone-warn">${icon("shield")}<span>${a.acao}</span></span><div class="small mono">${a.regra}</div>`
+          : a.decisao
+            ? html`<span class="mono small">${a.decisao}</span>`
+            : html`<span class="muted">—</span>`,
+      resultado: html`${a.texto || ""}${a.frase_bloqueada ? html`<div class="muted small">frase barrada antes do áudio: “${a.frase_bloqueada}”</div>` : ""}`,
+      banco: html`<span class="muted">—</span>`,
+    };
+  }
+
+  function actionsTable(rows, withSession) {
+    if (!rows?.length) return html`<p class="empty">Nenhuma ação nesta seleção.</p>`;
+    return html`<div class="tbl-wrap"><table class="tbl acoes">
+      <thead><tr><th>Hora</th>${withSession ? html`<th>Atendimento</th>` : ""}<th>Turno</th><th>Quem</th><th>O quê</th>
+        <th>Argumentos</th><th>Decisão da aplicação</th><th>Resultado</th><th>Conferência com o banco</th></tr></thead>
+      <tbody>${rows.map((a) => {
+        const c = actionCells(a);
+        return html`<tr class="${a.tipo === "ferramenta" && !a.permitida ? "denied" : ""} ${a.conferencia?.status === "diverge" ? "diverge" : ""}">
+          <td class="mono">${fmtTime(a.ts)}</td>
+          ${withSession
+            ? html`<td><button type="button" class="link mono" data-open="${a.session_id}" title="Abrir o atendimento">${shortId(a.session_id)}</button>
+                <div class="muted small">${a.cliente || ""}</div></td>`
+            : ""}
+          <td class="mono">${(a.turn_id || "").split("-").at(-1) || "início"}</td>
+          <td>${c.quem}</td><td>${c.oque}</td><td class="args">${c.args}</td><td>${c.decisao}</td>
+          <td class="res">${c.resultado}</td><td class="res">${c.banco}</td></tr>`;
+      })}</tbody></table></div>`;
+  }
+
+  function bankTables(estado, { withAuthors = false, withClient = true, agora = "Situação agora" } = {}) {
+    const cards = estado.cartoes || [];
+    const ops = estado.operacoes || [];
+    const encs = estado.encaminhamentos || [];
+    const autor = (f) =>
+      f
+        ? html`<button type="button" class="link mono" data-open="${f.session_id}" title="Abrir o atendimento">${shortId(f.session_id)}</button>`
+        : html`<span class="muted" title="Nenhum atendimento gravado recebeu este protocolo">fora dos atendimentos</span>`;
+    return html`
+      <h3 class="h3">${icon("layers")} Cartões</h3>
+      <div class="tbl-wrap"><table class="tbl compact">
+        <thead><tr>${withClient ? html`<th>Cliente</th>` : ""}<th>Cartão</th><th>Situação inicial (seed)</th><th>${agora}</th></tr></thead>
+        <tbody>${cards.map(
+          (c) => html`<tr class="${c.status !== c.status_inicial ? "changed" : ""}">
+            ${withClient ? html`<td>${c.cliente || c.cliente_id}</td>` : ""}
+            <td>${c.produto || "Cartão"} final <b class="mono">${c.final}</b></td>
+            <td>${pill(CARTAO_STATUS, c.status_inicial)}</td>
+            <td>${pill(CARTAO_STATUS, c.status)}${c.status !== c.status_inicial ? html` <span class="pill tone-accent">${icon("alert")}<span>mudou</span></span>` : ""}</td></tr>`,
+        )}</tbody></table></div>
+      <h3 class="h3">${icon("stop")} Operações de bloqueio</h3>
+      ${ops.length
+        ? html`<div class="tbl-wrap"><table class="tbl compact">
+          <thead><tr><th>Criada</th>${withClient ? html`<th>Cliente</th>` : ""}<th>Cartão</th><th>Motivo</th><th>Situação</th><th>Protocolo</th>${withAuthors ? html`<th>Pedida no atendimento</th>` : ""}</tr></thead>
+          <tbody>${ops.map(
+            (o) => html`<tr><td class="mono">${fmtDate(o.criada_em)}</td>${withClient ? html`<td>${o.cliente || DASH}</td>` : ""}
+              <td class="mono">final ${o.final}</td><td>${o.motivo || DASH}</td><td>${pill(OP_STATUS, o.status)}</td>
+              <td class="mono">${o.protocolo}</td>${withAuthors ? html`<td>${autor(o.feita_por)}</td>` : ""}</tr>`,
+          )}</tbody></table></div>`
+        : html`<p class="note">Nenhuma operação${withAuthors ? " desde o último reset" : " deste cliente"}.</p>`}
+      <h3 class="h3">${icon("forward")} Encaminhamentos</h3>
+      ${encs.length
+        ? html`<div class="tbl-wrap"><table class="tbl compact">
+          <thead><tr><th>Criado</th>${withClient ? html`<th>Cliente</th>` : ""}<th>Motivo</th><th>Protocolo</th>${withAuthors ? html`<th>Pedido no atendimento</th>` : ""}</tr></thead>
+          <tbody>${encs.map(
+            (e) => html`<tr><td class="mono">${fmtDate(e.criado_em)}</td>${withClient ? html`<td>${e.cliente || DASH}</td>` : ""}
+              <td>${e.motivo}</td><td class="mono">${e.protocolo}</td>${withAuthors ? html`<td>${autor(e.feito_por)}</td>` : ""}</tr>`,
+          )}</tbody></table></div>`
+        : html`<p class="note">Nenhum encaminhamento${withAuthors ? " desde o último reset" : " deste cliente"}.</p>`}`;
+  }
+
+  function renderBank(b, a) {
+    setPopulation(a.filtro);
+    const T = a.totais;
+    const seed = b.operacoes_do_seed || [];
+    body.innerHTML = html`
+      <section class="card bank">
+        <header class="card-h">${icon("layers")}<h2>Banco simulado agora</h2>
+          <span class="note">${b.disponivel ? `lido às ${fmtTime(b.lido_em)} · não depende dos filtros` : ""}</span>
+          <button type="button" class="btn" id="bkRefresh">Atualizar</button>
+          <button type="button" class="btn danger" id="bkReset" ${b.disponivel ? "" : raw("disabled")}>Zerar banco</button>
+        </header>
+        ${!b.disponivel
+          ? html`<p class="empty">${icon("alert")} Banco simulado fora do ar (${b.url}). Suba com <span class="mono">lume bank</span>.</p>`
+          : html`
+            ${b.falhas_ativas?.length
+              ? html`<p class="note warn">${icon("alert")} Falhas injetadas ativas: ${b.falhas_ativas
+                  .map((f) => `${f.endpoint} → ${f.mode} (${f.times}×)`)
+                  .join(" · ")}</p>`
+              : ""}
+            ${bankTables(b, { withAuthors: true })}
+            ${seed.length
+              ? html`<p class="note">${icon("info")} Já vem no seed (não é ação de nenhum atendimento): ${seed
+                  .map((o) => `bloqueio do final ${o.final} de ${o.cliente} (${o.protocolo})`)
+                  .join("; ")}.</p>`
+              : ""}`}
+      </section>
+
+      <section class="kpis" aria-label="Totais das ações">
+        <article class="card kpi"><span class="kpi-ic">${icon("bolt")}</span><div><h2>Pedidos do modelo</h2>
+          <p class="big">${fmtInt(T.pedidos_do_modelo)}</p><p class="note">em ${fmtInt(a.atendimentos)} atendimento(s)</p></div></article>
+        <article class="card kpi"><span class="kpi-ic">${icon("shield")}</span><div><h2>Negados pela aplicação</h2>
+          <p class="big">${fmtInt(T.negados_pela_aplicacao)}</p><p class="note">+ ${fmtInt(T.guardrails)} intervenção(ões) de guardrail</p></div></article>
+        <article class="card kpi"><span class="kpi-ic">${icon("stop")}</span><div><h2>Operações com efeito</h2>
+          <p class="big">${fmtInt(T.com_efeito)}</p><p class="note">bloqueios e encaminhamentos pedidos</p></div></article>
+        <article class="card kpi ${T.divergem ? "alarm" : ""}"><span class="kpi-ic">${icon(T.divergem ? "alert" : "check")}</span><div><h2>Conferência com o banco</h2>
+          <p class="big">${fmtInt(T.conferem)} <span class="unit">conferem</span></p>
+          <p class="note">${fmtInt(T.divergem)} divergem · ${fmtInt(T.fora_do_banco)} com o banco zerado depois</p></div></article>
+      </section>
+
+      <section class="card flat">
+        <header class="card-h">${icon("wrench")}<h2>O que o agente fez</h2>
+          <label class="fsel">${icon("list")}<span class="sr-only">Tipo de ação</span>
+            <select id="acTipo">${ACAO_FILTRO.map(([v, l]) => html`<option value="${v}" ${v === S.acaoTipo ? raw("selected") : ""}>${l}</option>`)}</select></label>
+          <span class="note">${fmtInt(a.total)} linha(s)${a.total > a.acoes.length ? ` · mostrando ${a.acoes.length}` : ""} · mais recentes primeiro</span>
+        </header>
+        <p class="note">O modelo só pede; a aplicação decide (portão de ferramentas, confirmação, guardrails) e executa na API
+          simulada. A conferência compara cada resultado com o banco no fim daquele atendimento; atendimentos anteriores a
+          esse registro são conferidos com o banco de agora.</p>
+        ${actionsTable(a.acoes, true)}
+      </section>`.s;
+    body.querySelector("#acTipo").addEventListener("change", (ev) => {
+      S.acaoTipo = ev.target.value;
+      render();
+    });
+    body.querySelector("#bkRefresh").addEventListener("click", () => render());
+    body.querySelector("#bkReset")?.addEventListener("click", async () => {
+      const ok = window.confirm(
+        "Zerar o banco simulado?\n\nOs cartões voltam à situação inicial e as operações, os encaminhamentos e as falhas injetadas são apagados. Os atendimentos já gravados não mudam.",
+      );
+      if (!ok) return;
+      const res = await fetch("/api/obs/banco/zerar", { method: "POST", credentials: "same-origin" });
+      if (!res.ok) window.alert(`Não foi possível zerar o banco (${res.status}).`);
+      render();
+    });
   }
 
   // ---------------------------------------------------------------- Performance
@@ -1156,6 +1367,23 @@ export function mountObservability(root) {
                 descarte total fica para quando não dá para localizar o trecho). Os áudios por trecho continuam abaixo.</p>`
             : html`<p class="note">${icon("eyeoff")} Gravação não disponível: indicadores de voz desta conversa não
                 foram observados por áudio.</p>`}
+      </section>
+
+      <section class="card flat">
+        <header class="card-h">${icon("wrench")}<h2>O que o agente fez neste atendimento</h2>
+          <span class="note">${fmtInt(d.acoes.filter((x) => x.tipo === "ferramenta" && x.ator === "modelo").length)} pedido(s) do modelo</span></header>
+        ${actionsTable(d.acoes, false)}
+      </section>
+
+      <section class="card flat">
+        <header class="card-h">${icon("layers")}<h2>Estado do banco no fim do atendimento</h2>
+          <span class="note">registrado pela aplicação quando o atendimento terminou</span></header>
+        ${d.estado_final_banco?.disponivel
+          ? bankTables(d.estado_final_banco, { withClient: false, agora: "No fim do atendimento" })
+          : d.estado_final_banco
+            ? html`<p class="note">${icon("alert")} O banco estava fora do ar no fim do atendimento (${d.estado_final_banco.erro || "erro"}).</p>`
+            : html`<p class="note">${icon("eyeoff")} Não registrado: atendimento gravado antes de a aplicação passar a
+                registrar o estado final (04/12). A conferência acima usa o banco de agora.</p>`}
       </section>
 
       <div class="detail-grid">

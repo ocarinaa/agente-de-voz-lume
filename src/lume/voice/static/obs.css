@@ -320,3 +320,21 @@
 /* nomes compartilhados com a tela de atendimento: aqui sem o "· " e sem a cor laranja do chip */
 .obs .note::before { content: none; }
 .obs .chip { color: var(--text-2); border-color: #222; }
+
+/* E. Banco simulado e ações do agente */
+.btn.danger { border-color: rgba(229, 72, 77, 0.55); color: #ff9a9d; }
+.btn.danger:hover:not(:disabled) { background: #3d080b; }
+.obs .note.warn { color: var(--orange-hi); }
+.tbl .small, .obs .small { font-size: 12px; }
+.tbl .muted, .obs .muted { color: var(--text-3); }
+.tbl.acoes td { vertical-align: top; }
+.tbl.acoes td.args { max-width: 220px; overflow-wrap: anywhere; }
+.tbl.acoes td.res { max-width: 320px; overflow-wrap: anywhere; }
+.tbl.acoes tr.denied td { background: rgba(229, 72, 77, 0.05); }
+.tbl.acoes tr.diverge td { background: rgba(229, 72, 77, 0.12); }
+.tbl tr.changed td { background: rgba(255, 98, 0, 0.06); }
+.who { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.who .i { width: 14px; height: 14px; }
+.who.model .i { color: var(--orange); }
+.who.app .i { color: var(--text-2); }
+.bank .card-h .note { margin-left: auto; }
