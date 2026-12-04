@@ -213,16 +213,22 @@ async function api(path, params = {}) {
 }
 
 // ------------------------------------------------------------------ gráficos (SVG à mão, regras da skill dataviz)
-const C = {
-  series: "#FF6200",
-  seriesLight: "#FFB15C",
-  grid: "#202020",
-  axis: "#737373",
-  ok: "#32C864",
-  err: "#E5484D",
-  mute: "#737373",
-  dim: "#3a3a3a",
+// A paleta segue o tema (fundo escuro ou claro); o laranja da série é o mesmo nos dois.
+const C = {};
+const PALETTE = {
+  dark: {
+    series: "#FF6200", seriesLight: "#FFB15C", grid: "#202020", axis: "#737373", ok: "#32C864", err: "#E5484D",
+    mute: "#737373", dim: "#3a3a3a", surface: "#000000", track: "#141414", cross: "#A3A3A3", absent: "#2a2a2a",
+  },
+  light: {
+    series: "#FF6200", seriesLight: "#FFB15C", grid: "#ECECEC", axis: "#737373", ok: "#1F9D55", err: "#D93036",
+    mute: "#8C8C8C", dim: "#D4D4D4", surface: "#FFFFFF", track: "#F0F0F0", cross: "#737373", absent: "#E5E5E5",
+  },
 };
+function applyPalette() {
+  Object.assign(C, PALETTE[document.documentElement.dataset.theme === "light" ? "light" : "dark"]);
+}
+applyPalette();
 
 function niceMax(v) {
   if (!(v > 0)) return 1;
@@ -302,9 +308,9 @@ function drawArea(el, points, { yLabel = "" } = {}) {
         .join("")}
       <path d="${area}" fill="url(#${id})"/>
       <path d="${line}" fill="none" stroke="${C.series}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-      ${pts.length ? `<circle cx="${pts.at(-1)[0]}" cy="${pts.at(-1)[1]}" r="4" fill="${C.series}" stroke="#000" stroke-width="2"/>` : ""}
-      <line class="xh" x1="0" x2="0" y1="${m.t}" y2="${m.t + ih}" stroke="#A3A3A3" stroke-width="1" visibility="hidden"/>
-      <circle class="xd" r="5" fill="${C.series}" stroke="#000" stroke-width="2" visibility="hidden"/>
+      ${pts.length ? `<circle cx="${pts.at(-1)[0]}" cy="${pts.at(-1)[1]}" r="4" fill="${C.series}" stroke="${C.surface}" stroke-width="2"/>` : ""}
+      <line class="xh" x1="0" x2="0" y1="${m.t}" y2="${m.t + ih}" stroke="${C.cross}" stroke-width="1" visibility="hidden"/>
+      <circle class="xd" r="5" fill="${C.series}" stroke="${C.surface}" stroke-width="2" visibility="hidden"/>
       <rect class="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/>
     </svg>`;
   const svg = el.querySelector("svg");
@@ -358,7 +364,7 @@ function drawDots(el, rows, target) {
              aria-label="${esc(r.tip)}">
             <circle cx="${x(i)}" cy="${y(r.value)}" r="10" fill="transparent"/>
             <circle cx="${x(i)}" cy="${y(r.value)}" r="4" fill="${r.value > target ? C.series : C.seriesLight}"
-              stroke="#000" stroke-width="2"/></g>`,
+              stroke="${C.surface}" stroke-width="2"/></g>`,
         )
         .join("")}
     </svg>`;
@@ -383,7 +389,7 @@ function donutSvg(parts, center, sub) {
     })
     .join("");
   return raw(`<svg viewBox="0 0 180 180" class="donut" role="img" aria-label="${esc(`${center} ${sub}`)}">
-    <circle r="${R}" cx="90" cy="90" fill="none" stroke="#141414" stroke-width="16"/>${segs}
+    <circle r="${R}" cx="90" cy="90" fill="none" stroke="${C.track}" stroke-width="16"/>${segs}
     <text x="90" y="88" text-anchor="middle" class="donut-v">${esc(center)}</text>
     <text x="90" y="110" text-anchor="middle" class="donut-s">${esc(sub)}</text></svg>`);
 }
@@ -1158,7 +1164,7 @@ export function mountObservability(root) {
       { label: "Aprovado", value: row.aprovado, color: C.ok },
       { label: "Reprovado", value: row.reprovado, color: C.err },
       { label: "Não aplicável", value: row.nao_aplicavel, color: C.mute },
-      { label: "Não observado", value: row.nao_observado, color: "#2a2a2a", cls: "hatch" },
+      { label: "Não observado", value: row.nao_observado, color: C.absent, cls: "hatch" },
     ];
     const cov = r.cobertura || {};
     const hr = d.revisao_humana;
@@ -1571,6 +1577,12 @@ export function mountObservability(root) {
         return html`<li class="it"><span class="mono">${it.tipo}</span></li>`;
     }
   }
+
+  // troca de tema: nova paleta e redesenho, só se o painel estiver na tela
+  window.addEventListener("lume:theme", () => {
+    applyPalette();
+    if (document.body.dataset.view === "observabilidade") render();
+  });
 
   return { refresh: render };
 }

@@ -32,6 +32,7 @@ uniform float uThink;     // pulsação de processamento (0..1)
 uniform float uRipple;    // amplitude das ondulações da voz (fração do raio)
 uniform float uLobes;     // número de lóbulos ao redor do anel (segue a entonação; fracionário = transição)
 uniform float uRipT;      // fase acumulada das ondulações (rad)
+uniform float uLight;     // 1 = fundo claro: a fita vira tinta laranja sobre o branco
 out vec4 fragColor;
 
 float hash(vec2 p) {
@@ -95,7 +96,12 @@ void main() {
   float light = ribbon(p, 0.0, 0.62, t) + 0.55 * ribbon(p, 2.3, 0.63, t * 0.85);
   light *= uIntensity * (1.0 + 0.35 * uHigh);
   float x = 1.0 - exp(-light * 1.35);
-  fragColor = vec4(palette(x) * (0.35 + 0.9 * x), 1.0);
+  vec3 dark = palette(x) * (0.35 + 0.9 * x);       // luz sobre o preto
+  // fundo claro: tinta sobre o branco (claro → #FF6200 → #C83D00 onde a fita concentra)
+  vec3 ink = x < 0.5 ? mix(vec3(1.0, 0.694, 0.361), vec3(1.0, 0.384, 0.0), x / 0.5)
+                     : mix(vec3(1.0, 0.384, 0.0), vec3(0.784, 0.239, 0.0), (x - 0.5) / 0.5);
+  vec3 lightCol = mix(vec3(1.0), ink, clamp(1.15 * x, 0.0, 1.0)); // opacidade segue a densidade (membrana)
+  fragColor = vec4(mix(dark, lightCol, uLight), 1.0);
 }`;
 
 // Parâmetros por estado (alvos interpolados): brilho, rotação (rad/s), velocidade do ruído, deformação, pulso
@@ -165,7 +171,7 @@ export function createOrb(host, canvas, { bars = [], analyserFor }) {
       gl.enableVertexAttribArray(loc);
       gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
       const names = ["uRes", "uTime", "uRot", "uEnergy", "uBass", "uMid", "uHigh", "uIntensity", "uDeform", "uThink"];
-      for (const n of [...names, "uRipple", "uLobes", "uRipT"]) {
+      for (const n of [...names, "uRipple", "uLobes", "uRipT", "uLight"]) {
         uni[n] = gl.getUniformLocation(prog, n);
       }
       const info = gl.getExtension("WEBGL_debug_renderer_info");
@@ -295,6 +301,7 @@ export function createOrb(host, canvas, { bars = [], analyserFor }) {
     gl.uniform1f(uni.uRipple, ripple);
     gl.uniform1f(uni.uLobes, lobes);
     gl.uniform1f(uni.uRipT, ripT);
+    gl.uniform1f(uni.uLight, document.documentElement.dataset.theme === "light" ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 

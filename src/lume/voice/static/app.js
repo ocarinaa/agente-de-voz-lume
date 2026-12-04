@@ -130,6 +130,27 @@ let recordingInfo = null;
 
 const r1 = (x) => Math.round(x * 10) / 10;
 const $ = (id) => document.getElementById(id);
+
+// ------------------------------------------------------------------ tema (fundo escuro ou claro)
+// Só aparência: o orbe e os gráficos leem o tema; áudio, eventos e evals não dependem dele.
+function syncThemeButton() {
+  const light = document.documentElement.dataset.theme === "light";
+  const btn = $("themeBtn");
+  const label = light ? "Usar fundo escuro" : "Usar fundo claro";
+  btn.setAttribute("aria-pressed", String(light));
+  btn.setAttribute("aria-label", label);
+  btn.title = label;
+}
+function setTheme(light) {
+  if (light) document.documentElement.dataset.theme = "light";
+  else delete document.documentElement.dataset.theme;
+  document.querySelector('meta[name="color-scheme"]').content = light ? "light" : "dark";
+  try { localStorage.setItem("lume-theme", light ? "light" : "dark"); } catch { /* armazenamento bloqueado: vale só nesta aba */ }
+  syncThemeButton();
+  window.dispatchEvent(new CustomEvent("lume:theme"));
+}
+syncThemeButton();
+$("themeBtn").addEventListener("click", () => setTheme(document.documentElement.dataset.theme !== "light"));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function deferred() {

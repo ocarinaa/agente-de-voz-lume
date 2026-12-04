@@ -392,3 +392,78 @@ body.show-tech .metric { display: inline; }
 @media (forced-colors: active) {
   .ctl { border: 1px solid ButtonText; }
 }
+
+/* ================================================================ tema claro (fundo branco + laranja)
+   Ativado pelo botão sol/lua do topo (data-theme="light" no <html>, salvo no localStorage).
+   Só aparência: a paleta laranja é a mesma; muda fundo, texto, linhas e sombras. */
+.theme-btn { width: 34px; height: 34px; }
+.theme-btn svg { width: 19px; height: 19px; }
+.theme-btn .i-moon { display: none; }
+:root[data-theme="light"] .theme-btn .i-sun { display: none; }
+:root[data-theme="light"] .theme-btn .i-moon { display: block; }
+
+:root[data-theme="light"] {
+  --bg: #ffffff;
+  --bg-2: #f7f7f7;
+  --bg-3: #ffffff;
+  --bg-ctl: #f0f0f0;
+  --text: #141414;
+  --text-2: #525252;
+  --text-3: #737373;
+  --line: #e5e5e5;
+  --end: #fde8e8;
+  --border: 1px solid rgba(0, 0, 0, 0.09);
+  color-scheme: light;
+}
+:root[data-theme="light"] * { scrollbar-color: #d4d4d4 transparent; }
+:root[data-theme="light"] *::-webkit-scrollbar-thumb { background: #d4d4d4; }
+:root[data-theme="light"] .icon-btn:hover { background: rgba(0, 0, 0, 0.05); }
+:root[data-theme="light"] .popover { box-shadow: 0 14px 36px rgba(0, 0, 0, 0.12); }
+:root[data-theme="light"] .chip,
+:root[data-theme="light"] .ctl-volume[aria-pressed="true"],
+:root[data-theme="light"] .badge.tone-warn { color: var(--orange-deep); }
+:root[data-theme="light"] .ctl-volume:hover:not(:disabled),
+:root[data-theme="light"] .btn:hover:not(:disabled) { background: #e8e8e8; }
+:root[data-theme="light"] .ctl-mic { color: #fff; box-shadow: 0 6px 22px rgba(255, 98, 0, 0.35); }
+:root[data-theme="light"] .ctl-mic:hover:not(:disabled) { box-shadow: 0 8px 28px rgba(255, 98, 0, 0.45); }
+:root[data-theme="light"] .ctl-mic[aria-pressed="true"] { color: var(--orange-deep); }
+:root[data-theme="light"] .btn-primary,
+:root[data-theme="light"] .btn-primary:hover:not(:disabled) { color: #fff; }
+:root[data-theme="light"] .btn-primary:hover:not(:disabled) { background: #ff6f14; }
+:root[data-theme="light"] .ctl-end { color: #c4262c; }
+:root[data-theme="light"] .ctl-end:hover:not(:disabled) { background: #fbd5d6; }
+:root[data-theme="light"] .drawer { box-shadow: -18px 0 40px rgba(0, 0, 0, 0.1); }
+
+/* observabilidade (cores fixas do obs.css) */
+:root[data-theme="light"] .population { background: rgba(255, 255, 255, 0.9); }
+:root[data-theme="light"] .obs-wave { background: radial-gradient(60% 70% at 80% 10%, rgba(255, 98, 0, 0.12), transparent 70%); }
+:root[data-theme="light"] .fsel,
+:root[data-theme="light"] .badge.tone-mute,
+:root[data-theme="light"] .compare-form select, :root[data-theme="light"] .rev-form input,
+:root[data-theme="light"] .rev-form select, :root[data-theme="light"] .rev-form textarea,
+:root[data-theme="light"] .compare-out { border-color: #dcdcdc; }
+:root[data-theme="light"] .obs-tip { background: #ffffff; border-color: #e0e0e0; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12); }
+:root[data-theme="light"] .obs .chip { background: #f5f5f5; }
+:root[data-theme="light"] .fsel select option { background: #fff; }
+:root[data-theme="light"] .card:not(.flat) { background: linear-gradient(180deg, #ffffff, #fafafa); border-color: #ebebeb; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); }
+:root[data-theme="light"] .kpi.alarm { border-color: rgba(229, 72, 77, 0.6); }
+:root[data-theme="light"] .badge.tone-ok { color: #1a7f43; }
+:root[data-theme="light"] .pill.strong,
+:root[data-theme="light"] .btn.danger { color: #c4262c; }
+:root[data-theme="light"] .btn.danger:hover:not(:disabled) { background: #fde8e8; }
+:root[data-theme="light"] .sw.hatch,
+:root[data-theme="light"] .seg.hatch { background: repeating-linear-gradient(135deg, #c8c8c8 0 2px, transparent 2px 5px), #f3f3f3; }
+:root[data-theme="light"] .cells span { background: #e5e5e5; }
+:root[data-theme="light"] .hb { background: #efefef; }
+:root[data-theme="light"] .kv li,
+:root[data-theme="light"] .dimlist summary { border-bottom-color: #efefef; }
+:root[data-theme="light"] .obs .chip,
+:root[data-theme="light"] .tbl th { border-color: #e5e5e5; }
+:root[data-theme="light"] .tbl td,
+:root[data-theme="light"] .turn-f { border-color: #efefef; }
+:root[data-theme="light"] .obs .icon-btn:hover { background: #efefef; }
+:root[data-theme="light"] .issues li,
+:root[data-theme="light"] .it-tool, :root[data-theme="light"] .it-src,
+:root[data-theme="light"] .it-guard, :root[data-theme="light"] .it-conf,
+:root[data-theme="light"] .reviews li { background: #f7f7f7; border-color: #ebebeb; }
+:root[data-theme="light"] .it-guard { border-color: rgba(255, 98, 0, 0.35); }
