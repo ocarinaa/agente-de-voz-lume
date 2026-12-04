@@ -48,7 +48,7 @@ from lume.voice.gravacao import intervalos_relativos, silenciar
 from lume.voice.stt import corrigir_mes_curto
 
 STATIC = Path(__file__).resolve().parent / "static"
-HOLD_INCOMPLETE_S = 1.5
+HOLD_INCOMPLETE_S = 2.5  # rodada 4 (04/12): com 1,5 s a Lume falava no meio de uma pausa de 4 s
 HOLD_MAX_S = 10.0  # cliente voltou a falar durante a espera: aguarda a fala chegar, com limite (sem ciclo infinito)
 STT_SAMPLE_RATE = 16000
 # O VAD fecha a fala com 600 ms de silêncio (eram 800). Com o corte mais curto, o Scribe deixou de marcar a hesitação

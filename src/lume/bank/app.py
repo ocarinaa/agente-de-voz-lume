@@ -143,9 +143,13 @@ def create_app(db_path: str | None = None, reference_date: date | None = None) -
         cartao = _cartao_do_cliente(s, cliente_id, cartao_id)
         faturas = s.exec(select(Fatura).where(Fatura.cartao_id == cartao_id)).all()
         disponiveis = sorted(f.referencia for f in faturas)
+        nao_pagas = sorted((f for f in faturas if f.situacao != "paga"), key=lambda f: f.vencimento)
+        vencidas = [f.referencia for f in nao_pagas if f.vencimento < ref_date]
         if referencia is None:
-            nao_pagas = sorted((f for f in faturas if f.situacao != "paga"), key=lambda f: f.vencimento)
-            alvo = nao_pagas[0] if nao_pagas else None
+            # KB-FAT-001#7: "a fatura atual é a próxima fatura a vencer que ainda não foi paga". Rodada 4 (04/12): a
+            # API devolvia a não paga mais antiga, já vencida (novembro do 5590), contrariando a própria base.
+            a_vencer = [f for f in nao_pagas if f.vencimento >= ref_date]
+            alvo = a_vencer[0] if a_vencer else (nao_pagas[-1] if nao_pagas else None)
         else:
             alvo = next((f for f in faturas if f.referencia == referencia), None)
         if alvo is None:
@@ -164,6 +168,7 @@ def create_app(db_path: str | None = None, reference_date: date | None = None) -
                 fmt_brl(alvo.pagamento_minimo_centavos) if alvo.pagamento_minimo_centavos is not None else None
             ),
             "referencias_disponiveis": disponiveis,
+            "vencidas_sem_pagamento": vencidas,  # faturas que já venceram e não constam como pagas
         }
 
     # ---------------- Operações ----------------

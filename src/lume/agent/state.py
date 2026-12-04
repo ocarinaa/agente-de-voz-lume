@@ -71,6 +71,7 @@ class Operation:
     operacao_id: str | None = None
     protocolo: str | None = None
     detalhe: str | None = None
+    concluida_em: dict | None = None  # {"data": ISO, "hora": "HH:MM"} no horário de Brasília
 
 
 @dataclass
@@ -106,6 +107,10 @@ class SessionState:
     clarifications_in_row: int = 0
     journeys: set[str] = field(default_factory=set)  # jornadas iniciadas: A, B, C, encaminhamento
     journeys_resolved: set[str] = field(default_factory=set)  # jornadas com evidência de conclusão
+    # jornadas encerradas sem execução, com motivo observável (cliente desistiu, política negou): não contam como
+    # "não resolvido" (rodada 4, M1)
+    journeys_closed: dict[str, str] = field(default_factory=dict)
+    current_intent: str | None = None  # intenção do turno (depois das correções de rota)
     sources: list[str] = field(default_factory=list)
     escalated_protocol: str | None = None
     escalations: dict[str, str] = field(default_factory=dict)  # motivo -> protocolo (um chamado por motivo)
@@ -114,6 +119,10 @@ class SessionState:
     escalation_requested: set[str] = field(default_factory=set)  # pedidos explícitos ainda não atendidos
     tool_failures: int = 0  # falhas conhecidas de sistema (indisponível, timeout, resultado desconhecido)
     faturas_consultadas: set[str] = field(default_factory=set)  # finais com fatura já consultada na sessão
+    # rodada 4 (04/12): último pedido de dado/ação e última falha de ferramenta (turno, intenção, especialista),
+    # para "tá, e o Essencial?" e "tenta de novo" não perderem o assunto
+    last_data_route: tuple[str, str] | None = None
+    last_failure: tuple[int, str, str] | None = None
     ended: bool = False
 
     # ---------- cartões ----------

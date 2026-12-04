@@ -97,6 +97,14 @@ class ToolGate:
                 "Essa consulta já foi feita neste turno; use o resultado anterior.",
             )
         budget.seen.add(signature)
+        if name == "buscar_conhecimento" and sum(x.startswith("buscar_conhecimento:") for x in budget.seen) > 2:
+            # Rodada 4 (04/12): o especialista sem a ferramenta certa ficava em loop na base até o limite do turno.
+            return _deny(
+                "limite_de_buscas",
+                "mais de 2 buscas na base no turno",
+                "Já foram feitas duas buscas na base neste turno. Responda com o que encontrou ou diga que não tem "
+                "a informação. Dados de fatura não estão na base.",
+            )
 
         card = None
         final = getattr(args, "final", None)
@@ -158,6 +166,11 @@ _AFFIRM = re.compile(
 _NEG = re.compile(
     r"\b(nao|espera|pera|perai|calma|melhor nao|cancela|cancelar|desisto|desiste|deixa pra la|deixa|"
     r"na verdade|outro|outra|mudei de ideia|ainda nao|agora nao)\b"
+)
+# Hesitação: "acho que sim" não é confirmação inequívoca de uma ação irreversível. Conversa 7 de 04/12 (rodada 4):
+# "É, eu acho que sim." foi aceito porque só o roteador decidia sobre a hesitação.
+_HEDGE = re.compile(
+    r"\b(acho|acredito|talvez|sei la|nao sei|pode ser|provavelmente|sera|hmm+|hum+|tipo assim|mais ou menos)\b"
 )
 _QUESTION_START = re.compile(r"^(quanto|qual|quais|como|quando|por que|porque|o que|onde|sera)\b")
 
@@ -237,6 +250,7 @@ class ConfirmationGate:
         signals = {
             "afirmativo": bool(_AFFIRM.search(norm)),
             "negacao_ou_hesitacao": bool(_NEG.search(norm)),
+            "hesitacao": bool(_HEDGE.search(norm)),
             "pergunta": "?" in utterance or bool(_QUESTION_START.search(norm)),
             "cartoes_citados": sorted(cited),
             "roteador": router_confirmation,
@@ -259,6 +273,7 @@ class ConfirmationGate:
         if (
             signals["afirmativo"]
             and not signals["negacao_ou_hesitacao"]
+            and not signals["hesitacao"]
             and not signals["pergunta"]
             and router_confirmation == "sim"
         ):

@@ -130,8 +130,22 @@ _SPOKEN_SECRET = re.compile(
 )
 
 
+# Protocolo ditado ("LUM. 20261204 999999", "20261204-264780") não é número de cartão: "LUM" logo antes, ou o formato
+# AAAAMMDD + 6 dígitos (14 dígitos que começam com 20). Rodada 4 (04/12): a máscara apagou um protocolo e silenciou a
+# gravação nesse trecho.
+_PROTOCOL_PREFIX = re.compile(r"lum\W{0,3}$", re.IGNORECASE)
+_PROTOCOL_DIGITS = re.compile(r"20\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{6}")
+
+
+def _mask_pan(m: re.Match) -> str:
+    digits = re.sub(r"\D", "", m.group(0))
+    if _PROTOCOL_PREFIX.search(m.string[max(0, m.start() - 6) : m.start()]) or _PROTOCOL_DIGITS.fullmatch(digits):
+        return m.group(0)
+    return "[NUMERO_CARTAO_REMOVIDO]"
+
+
 def mask_text(text: str) -> str:
-    text = _PAN.sub("[NUMERO_CARTAO_REMOVIDO]", text)
+    text = _PAN.sub(_mask_pan, text)
     return _SPOKEN_SECRET.sub(r"\1\2[SEGREDO_REMOVIDO]", text)
 
 

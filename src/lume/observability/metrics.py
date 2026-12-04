@@ -95,6 +95,10 @@ def turn_latencies(events: list[dict]) -> list[dict]:
             starts[e["turn_id"]].append((e["client_ts_ms"], kinds.get(e["payload"].get("segment_id"))))
     completed = {e["turn_id"]: bool(e["payload"].get("completed")) for e in events if e["type"] == "turn_end"}
     barged = {e["turn_id"] for e in events if e["type"] == "client_barge_in"}
+    # turno retirado (resposta toda descartada no navegador, fala unida à seguinte) é cancelado, não silêncio (M2)
+    for e in events:
+        if e["type"] == "turn_retracted" and e["payload"].get("turno"):
+            completed[e["payload"]["turno"]] = False
     out = []
     for u in (e for e in events if e["type"] == "user_utterance"):
         end = u["payload"].get("speech_end_ms")

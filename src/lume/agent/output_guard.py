@@ -13,10 +13,12 @@ Regras (determinísticas, ~dezenas de microssegundos por frase):
 - regra_numerica_sem_fonte    percentual ou prazo em dias que não aparece em trecho recuperado da base
 - nome_de_outro_cliente       nome de outro cliente cadastrado (ex.: quem liga diz ser a titular de outro cartão)
 - custo_sem_fonte             afirma taxa, tarifa, custo ou gratuidade sem trecho recuperado da base que fale disso
+- confirmacao_sem_pendencia   pede confirmação de bloqueio (ou promete bloquear) sem bloqueio proposto pela aplicação:
+                              só propor_bloqueio cria a pendência que o "sim" pode confirmar (rodada 4 de 04/12)
 - idioma_estrangeiro          escrita não latina (o Qwen soltou "背面" e "именно" nas conversas de 04/12) ou palavra
                               típica de outra língua ("pouvez", "you"): a voz leria errado ou em outro idioma
-Valores: um valor em R$ vale se veio de ferramenta OU se é a soma de dois valores verificados ("as duas faturas
-somam R$ 2.505,25"), conta que a aplicação confere.
+Valores: um valor em R$ vale se veio de ferramenta OU se é a soma de 2 a 4 valores verificados ("as duas faturas
+somam R$ 2.505,25"; "outubro, novembro e dezembro dão R$ 8.760,08"), conta que a aplicação confere.
 Limitação: análise por padrões em texto; não entende paráfrases muito livres (ex.: valor por extenso).
 """
 
@@ -25,6 +27,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
+from itertools import combinations
 
 from lume.agent.policy import mentioned_finals
 from lume.agent.state import CLIENT_NAMES, SessionState
@@ -83,6 +86,12 @@ _NON_LATIN = re.compile(r"[^\x00-\x7F\u00A0-\u024F\u2010-\u2027\u2030-\u205E\u20
 _FOREIGN_WORD = re.compile(
     r"\b(pouvez|vous|votre|merci|s il vous|please|thank|you|your|the|usted|ustedes|puede|gracias)\b"
 )
+# "Pode confirmar?", "Você confirma o bloqueio?", "vou bloquear os dois": pedido de confirmação ou promessa de bloqueio
+_CONFIRM_ASK = re.compile(r"\b(confirma|confirmar|confirmo)\b")
+_BLOCK_PROMISE = re.compile(r"\b(vou|ja vou|posso ja) bloquear\b")
+_PENDING_OPEN = ("aguardando_apresentacao", "aguardando_confirmacao", "confirmada")
+# "confirmar se tem taxa", "comunicado que cobra taxa": oferta, pergunta ou descrição, não afirmação de custo
+_COST_NOT_CLAIM = re.compile(r"\b(se|que)\s+$")
 _COST_WORD = re.compile(r"\b(taxa|tarifa|custo|cobranca|gratuit\w*|de graca)\b")
 
 
@@ -97,10 +106,11 @@ def money_key(raw: str) -> str:
         return s
 
 
-def _pair_sums(values: set[str]) -> set[str]:
-    """Somas de dois valores verificados (ex.: as faturas de dezembro dos dois cartões)."""
-    nums = sorted({float(v) for v in values if re.fullmatch(r"\d+\.\d{2}", v)})
-    return {f"{a + b:.2f}" for i, a in enumerate(nums) for b in nums[i + 1 :]}
+def _sums(values: set[str]) -> set[str]:
+    """Somas de 2 a 4 valores verificados (ex.: as faturas de dezembro dos dois cartões; três meses do mesmo cartão).
+    Rodada 4 (04/12): a soma correta de três faturas foi barrada duas vezes quando só pares valiam."""
+    cents = sorted({round(float(v) * 100) for v in values if re.fullmatch(r"\d+\.\d{2}", v)})[:14]
+    return {f"{sum(c) / 100:.2f}" for k in (2, 3, 4) for c in combinations(cents, k)}
 
 
 @dataclass
@@ -126,6 +136,8 @@ REPLACEMENTS = {
     "prazo ou percentual.",
     "nome_de_outro_cliente": "Por segurança, aqui eu só trato dos cartões do titular desta sessão.",
     "custo_sem_fonte": "Não encontrei nos documentos da Lume informação sobre taxa ou custo para isso.",
+    "confirmacao_sem_pendencia": "Se quiser seguir com o bloqueio, me diga qual cartão. Aí eu te explico os efeitos "
+    "e confirmo com você.",
     "idioma_estrangeiro": "Desculpe, me enrolei nessa parte. Posso ajudar em mais alguma coisa?",
 }
 
@@ -163,9 +175,19 @@ class OutputGuard:
             if not ok:
                 return self._block("sucesso_sem_evidencia", f"cartões citados={sorted(cited)}")
 
+        p = state.pending
+        asks_or_promises = (
+            (_CONFIRM_ASK.search(norm) and "bloque" in norm and "?" in sentence)
+            or _BLOCK_PROMISE.search(norm)
+            or (re.search(r"\bpode confirmar\b", norm) and "?" in sentence)
+        )
+        # "confirmada": depois do "sim", "vou bloquear agora" é legítimo
+        if asks_or_promises and (p is None or p.status not in _PENDING_OPEN):
+            return self._block("confirmacao_sem_pendencia", "sem bloqueio proposto")
+
         for mm in _MONEY.finditer(norm):
             key = money_key(mm.group(1) or mm.group(2))
-            if key not in state.ledger.money and key not in _pair_sums(state.ledger.money):
+            if key not in state.ledger.money and key not in _sums(state.ledger.money):
                 return self._block("valor_nao_verificado", f"R$ {key}")
 
         known_dm = set()
@@ -190,8 +212,9 @@ class OutputGuard:
         for n in _DAYS.findall(norm):
             if not re.search(rf"\b{n}\s+dias?\b", kb):
                 return self._block("regra_numerica_sem_fonte", f"{n} dias")
-        if (m := _COST_CLAIM.search(norm)) and not _COST_WORD.search(kb):
-            return self._block("custo_sem_fonte", m.group(0))
+        for m in _COST_CLAIM.finditer(norm):
+            if not _COST_WORD.search(kb) and not _COST_NOT_CLAIM.search(norm[max(0, m.start() - 6) : m.start()]):
+                return self._block("custo_sem_fonte", m.group(0))
 
         return GuardResult(True)
 

@@ -58,7 +58,8 @@ INTENT_TO_JOURNEY = {
     "duvida_cartao": "C",
     "bloquear_cartao": "B",
     "confirmacao": "B",
-    # status_operacao ("o Platinum continua funcionando?") é consulta ao estado: não abre jornada nova
+    # "foi bloqueado?": jornada B, resolvida pela consultar_operacao respondida (rodada 4, M1)
+    "status_operacao": "B",
     "encaminhamento_humano": "encaminhamento",
     "fora_do_escopo": "encaminhamento",
 }
@@ -71,6 +72,22 @@ _EXPLICIT_CLOSE = re.compile(
     r"por hoje|obrigad\w*|brigad\w*|valeu)\b"
 )
 _OFFER = re.compile(r"\bencaminh\w*")
+# Rodada 4 (04/12): correções determinísticas do roteamento, só quando o roteador perde o assunto.
+# "Tenta de novo" logo depois de uma falha de ferramenta repete o pedido que falhou (conversa 6).
+_RETRY = re.compile(
+    r"\b(tenta|tente|tentar|tentem)\b.{0,25}\b(de novo|novamente|outra vez|mais uma vez)\b|"
+    r"^(de novo|pode tentar|tenta ai|tenta la)\b"
+)
+# Pedido de dado de fatura: nunca é "incompreensível", "saudação" nem "fora do escopo" (conversas 3 e 5).
+_FATURA_WORDS = re.compile(r"\b(fatura\w*|soma\w*|somad\w*|juntando|quanto (ta|esta|da|deu|fica|ficou))\b")
+_SUM = re.compile(r"\b(soma\w*|somad\w*|juntando|total das)\b")
+# Continuação curta ("tá, e o Essencial?") segue o último pedido de dado ou de ação (conversas 2 e 3).
+_FOLLOW_UP = re.compile(r"^((ta|pera|entao|e ai)\W+)?e (o|a|do|da) ")
+_DATA_INTENTS = {"consultar_fatura", "bloquear_cartao"}
+# Especialista dono de cada ação: o único que tem a ferramenta dela.
+_OWNER = {"consultar_fatura": "faturas", "bloquear_cartao": "cartoes", "confirmacao": "cartoes"}
+# Pedido negado pela autorização (cartão de outro cliente) encerra a jornada da ferramenta sem contá-la como falha.
+_TOOL_JOURNEY = {"consultar_fatura": "A", "propor_bloqueio": "B", "bloquear_cartao": "B"}
 
 
 @dataclass
@@ -108,6 +125,7 @@ class Conversation:
         session_id: str | None = None,
     ) -> None:
         self.s = settings or get_settings()
+        self._route_now: tuple[str, str] = ("", "")
         self.backend, self.bank, self.kb, self.store = backend, bank, kb, store
         setup_tracing(store)
         self.channel = channel
@@ -232,6 +250,7 @@ class Conversation:
                 "resolution": resolution,
                 "journeys": sorted(st.journeys),
                 "resolved": sorted(st.journeys_resolved),
+                "closed": dict(st.journeys_closed),
                 "sources": st.sources,
             },
         )
@@ -240,7 +259,12 @@ class Conversation:
 
     def _resolution(self, reason: str) -> str:
         st = self.state
-        wanted = {j for j in st.journeys if j in ("A", "B", "C")}
+        # jornada encerrada pelo cliente ou pela política, sem conclusão, sai da conta (motivo em journeys_closed)
+        wanted = {
+            j
+            for j in st.journeys
+            if j in ("A", "B", "C") and (j in st.journeys_resolved or j not in st.journeys_closed)
+        }
         if st.escalated_protocol:
             return "encaminhado"
         if wanted and wanted <= st.journeys_resolved:
@@ -393,7 +417,11 @@ class Conversation:
                 self._last_repair = False
                 route, router_ms = await self._route(utterance)
                 metrics["router_ms"] = router_ms
+                route = self._fix_route(route, utterance)
                 specialist = route["especialista"]
+                if route["intencao"] in _DATA_INTENTS:
+                    st.last_data_route = (route["intencao"], route["especialista"])
+                self._route_now = (route["intencao"], route["especialista"])
                 if (
                     st.pending
                     and st.pending.status in ("aguardando_confirmacao", "aguardando_apresentacao")
@@ -402,13 +430,36 @@ class Conversation:
                 ):
                     specialist = "cartoes"
                 st.active_specialist = specialist
+                st.current_intent = route["intencao"]
                 journey = INTENT_TO_JOURNEY.get(route["intencao"])
                 if journey:
                     st.journeys.add(journey)
 
                 # 2. confirmação vinculada (determinística)
                 notes: list[str] = []
+                p = st.pending
+                if (
+                    p
+                    and p.status in ("aguardando_confirmacao", "aguardando_apresentacao")
+                    and route["intencao"] in OTHER_SUBJECT_INTENTS
+                    and p.final not in mentioned_cards(st, utterance)
+                ):
+                    # Mudou de assunto (R-14: cancelar a intenção pendente). Conversa 8 de 04/12: a Lume repetia
+                    # "você confirma?" depois de perguntas sobre o dólar e um empréstimo.
+                    p.status = "cancelada"
+                    st.journeys_closed["B"] = "mudanca_de_assunto"
+                    self.emit("pending_action", {"event": "cancelada_por_mudanca_de_assunto", **p.public()})
+                    self.emit(
+                        "confirmation_gate",
+                        {"outcome": "cancelada", "reason": f"mudança de assunto ({route['intencao']})", "signals": {}},
+                    )
+                    notes.append(
+                        "O cliente mudou de assunto: o bloqueio proposto foi deixado de lado e nada foi bloqueado. "
+                        "Não peça a confirmação de novo; se ele voltar a pedir o bloqueio, proponha de novo."
+                    )
                 conf = self.confirm.evaluate(st, utterance, route["confirmacao"])
+                if conf.outcome == "cancelada":
+                    st.journeys_closed["B"] = "cancelada_pelo_cliente"
                 if conf.outcome != "nenhuma_pendencia":
                     self.emit(
                         "confirmation_gate", {"outcome": conf.outcome, "reason": conf.reason, "signals": conf.signals}
@@ -420,9 +471,10 @@ class Conversation:
                             "Se ele quiser bloquear o outro cartão, proponha de novo.",
                             "cancelada": "O cliente NÃO confirmou o bloqueio. Nada foi bloqueado.",
                             "expirada": "A confirmação anterior expirou; peça de novo se for o caso.",
-                            "ambigua": "A resposta do cliente não foi uma confirmação clara. Pergunte de novo.",
+                            "ambigua": "A resposta do cliente não foi uma confirmação clara (hesitação ou outro "
+                            "assunto). Faça só a pergunta de confirmação de novo, curta, sem repetir a explicação.",
                             "nao_apresentada": "A pergunta de confirmação foi interrompida antes de ser ouvida. "
-                            "Faça a pergunta de novo.",
+                            "Faça só a pergunta de confirmação de novo, curta, sem repetir a explicação.",
                         }[conf.outcome]
                     )
 
@@ -468,7 +520,10 @@ class Conversation:
                     )
                     specialist = "atendimento"
                 if route["fala_incompleta"]:
-                    notes.append("A fala parece incompleta: não aja ainda; peça ao cliente para completar.")
+                    notes.append(
+                        'A fala parece incompleta: não aja ainda. Peça para o cliente continuar (ex.: "Pode '
+                        'continuar, estou ouvindo."), sem dizer que o áudio cortou.'
+                    )
                 # "Tchaaau" (letra esticada) também é despedida (conversa 2 de 04/12)
                 if route["intencao"] == "encerrar" and not _EXPLICIT_CLOSE.search(
                     _STRETCHED.sub(r"\1", normalize(utterance))
@@ -539,12 +594,50 @@ class Conversation:
         motives |= st.escalation_requested
         if st.clarifications_in_row > self.s.max_clarifications:
             motives.add("esclarecimento_sem_sucesso")
-        if st.tool_failures:
-            motives.add("falha_de_sistema")
         last = next((_plain(m) for m in reversed(st.history) if m["role"] == "assistant"), "")
         if "?" in last and _OFFER.search(normalize(last)) and is_plain_yes(utterance):
             motives |= {"pedido_do_cliente", "fora_do_escopo", "falha_de_sistema"}  # aceitou a oferta
+        # Falha de sistema sozinha não autoriza: conversa 6 de 04/12, o cliente pediu "tenta de novo" e ganhou um
+        # protocolo de encaminhamento que não pediu. Com pedido ou aceite, o motivo pode ser a falha.
+        if st.tool_failures and "pedido_do_cliente" in motives:
+            motives.add("falha_de_sistema")
         return motives
+
+    def _fix_route(self, route: dict, utterance: str) -> dict:
+        """Correções determinísticas quando o roteador perde o assunto (rodada 4 de 04/12). Cada uma vira o evento
+        rota_corrigida, com a intenção original, para o painel e os evals."""
+        st = self.state
+        norm = _STRETCHED.sub(r"\1", normalize(utterance)).strip()
+        intent = route["intencao"]
+        new: tuple[str, str] | None = None
+        motivo = ""
+        lf = st.last_failure
+        if lf and lf[0] >= st.turn_index - 2 and _RETRY.search(norm) and intent != lf[1]:
+            new, motivo = (lf[1], lf[2]), "nova_tentativa_apos_falha"
+        elif intent in ("incompreensivel", "saudacao", "fora_do_escopo") and (
+            _SUM.search(norm) or (intent != "fora_do_escopo" and _FATURA_WORDS.search(norm))
+        ):
+            new, motivo = ("consultar_fatura", "faturas"), "pedido_de_fatura"
+        elif (
+            st.last_data_route
+            and _FOLLOW_UP.search(norm)
+            and not _FATURA_WORDS.search(norm)
+            and mentioned_cards(st, utterance)
+            and intent != st.last_data_route[0]
+            and intent not in ("encaminhamento_humano", "encerrar")
+        ):
+            new, motivo = st.last_data_route, "continuacao_do_pedido_anterior"
+        elif intent in _OWNER and route["especialista"] != _OWNER[intent]:
+            # Só Cartões tem propor_bloqueio e só Faturas tem consultar_fatura: sem isso, Faturas ou Atendimento
+            # pediam "confirma o bloqueio?" sem pendência (S2) ou diziam "não consigo bloquear daqui" (S3).
+            new, motivo = (intent, _OWNER[intent]), "especialista_da_intencao"
+        if not new:
+            return route
+        self.emit("rota_corrigida", {"motivo": motivo, "de": intent, "para": new[0], "especialista": new[1]})
+        fixed = {**route, "intencao": new[0], "especialista": new[1]}
+        if motivo != "especialista_da_intencao":  # só troca o dono; "qual cartão?" continua valendo
+            fixed["precisa_esclarecer"] = False
+        return fixed
 
     async def _route(self, utterance: str) -> tuple[dict, float]:
         st = self.state
@@ -707,6 +800,8 @@ class Conversation:
             },
         )
         if not decision.allowed:
+            if decision.rule == "autorizacao" and name in _TOOL_JOURNEY:
+                st.journeys_closed[_TOOL_JOURNEY[name]] = "negada_pela_politica"
             self.emit(
                 "guardrail",
                 {
@@ -747,6 +842,7 @@ class Conversation:
             result, is_error = await (asyncio.shield(task) if TOOLS[name]["side_effect"] else task)
             if executor.system_failure:  # F03 (1.2.7): o bloqueio recusado por 503 volta "nao_executada"
                 st.tool_failures += 1
+                st.last_failure = (st.turn_index, *self._route_now)
         yield {
             "type": "tool_result",
             "tool_use_id": tu["id"],

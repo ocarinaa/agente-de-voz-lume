@@ -11,11 +11,13 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
 from lume.agent.bank_client import BankClient, ToolOutcome
 from lume.agent.output_guard import money_key
 from lume.agent.state import Card, Operation, SessionState
+from lume.config import get_settings
 from lume.kb.retriever import KnowledgeBase
 
 Emit = Callable[[str, dict], None]
@@ -152,7 +154,11 @@ class ToolExecutor:
             st.ledger.money.add(money_key(d["pagamento_minimo_formatado"]))
         st.ledger.dates.update({d["vencimento"], d["fechamento"]})
         st.journeys_resolved.add("A")
+        if st.current_intent == "duvida_fatura":
+            # "quando fecha a minha fatura?" respondido com a fatura consultada (conversa 1 da rodada 4, M1)
+            st.journeys_resolved.add("C")
         st.faturas_consultadas.add(card.final)
+        hoje = get_settings().reference_date
         return {
             "produto": d["produto"],
             "final": d["final"],
@@ -162,6 +168,10 @@ class ToolExecutor:
             "vencimento": d["vencimento"],
             "valor_total": d["valor_total_formatado"],
             "pagamento_minimo": d.get("pagamento_minimo_formatado"),
+            # Tempo verbal calculado pela aplicação (rodada 4: "venceu no dia 10 de dezembro" de uma fatura a vencer)
+            "fechamento_relativo": _relativo(d["fechamento"], hoje, "fecha", "fechou"),
+            "vencimento_relativo": _relativo(d["vencimento"], hoje, "vence", "venceu"),
+            "vencidas_sem_pagamento": d.get("vencidas_sem_pagamento", []),
             "referencias_disponiveis": d.get("referencias_disponiveis", []),
         }, False
 
@@ -189,6 +199,7 @@ class ToolExecutor:
     async def _propor_bloqueio(self, st: SessionState, args, card: Card) -> tuple[dict, bool]:
         st.focus_final = card.final
         if card.status == "bloqueado":
+            st.journeys_resolved.add("B")  # o cartão já está como o cliente quer (estado vindo da API)
             return {"status": "cartao_ja_bloqueado", "cartao": card.label()}, False
         p = st.new_pending(card, args.motivo)
         res = self.kb.search("efeitos do bloqueio definitivo do cartão compras saques desfeito novo cartão", k=2)
@@ -224,6 +235,7 @@ class ToolExecutor:
             self._apply_op(st, op, card, out.data or {})
         elif out.status == "erro" and out.error_code == "cartao_ja_bloqueado":
             op.status, op.detalhe, card.status = "nao_executada", "cartao_ja_bloqueado", "bloqueado"
+            st.journeys_resolved.add("B")
         elif out.status in ("erro", "indisponivel"):
             op.status, op.detalhe = "nao_executada", out.error_code
         else:  # desconhecido: a escrita pode ter acontecido
@@ -249,12 +261,27 @@ class ToolExecutor:
                     st.ledger.protocols.add(d["protocolo"])
                 if d.get("status") == "concluida":
                     card.status = "bloqueado"
-                return {"status": d.get("status"), "cartao": card.label(), "protocolo": d.get("protocolo")}, False
+                if d.get("status") == "concluida" or not st.operations:
+                    st.journeys_resolved.add("B")  # "foi bloqueado?" respondido com o estado da API
+                quando = _quando(st, d.get("concluida_em"))
+                return {
+                    "status": d.get("status"),
+                    "cartao": card.label(),
+                    "protocolo": d.get("protocolo"),
+                    "concluida_em": quando,
+                }, False
             if out.status not in ("ok", "erro"):
                 return self._failure(out)
+            if not st.operations:
+                st.journeys_resolved.add("B")
             return {"status": "sem_operacao", "cartao": card.label(), "status_cartao": card.status}, False
         await self._refresh(st, op, card, "consultar_operacao")
-        return {"status": op.status, "cartao": card.label(), "protocolo": op.protocolo}, False
+        return {
+            "status": op.status,
+            "cartao": card.label(),
+            "protocolo": op.protocolo,
+            "concluida_em": op.concluida_em,
+        }, False
 
     def _apply_op(self, st: SessionState, op: Operation, card: Card, data: dict) -> None:
         if data.get("cartao_id") not in (None, card.cartao_id):
@@ -274,6 +301,7 @@ class ToolExecutor:
         op.status = data.get("status", "desconhecido")  # type: ignore[assignment]
         if op.protocolo:
             st.ledger.protocols.add(op.protocolo)
+        op.concluida_em = _quando(st, data.get("concluida_em")) or op.concluida_em
         if op.status == "concluida":
             card.status = "bloqueado"
             st.journeys_resolved.add("B")
@@ -340,3 +368,29 @@ class ToolExecutor:
         for c in kb.trechos:
             st.ledger.kb_text.append(c.text)
         return {"protocolo": protocolo, "fontes": fontes}, False
+
+
+_BRASILIA = timezone(timedelta(hours=-3))
+
+
+def _quando(st: SessionState, iso: str | None) -> dict | None:
+    """Data e hora de conclusão no horário de Brasília. A data entra no ledger: "bloqueado desde 18 de novembro" passa
+    a ser dado verificado (rodada 4: a Lume deduzia a data do protocolo e a guarda barrava a frase inteira)."""
+    if not iso:
+        return None
+    dt = datetime.fromisoformat(iso)
+    local = (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(_BRASILIA)
+    st.ledger.dates.add(local.date().isoformat())
+    return {"data": local.date().isoformat(), "hora": local.strftime("%H:%M")}
+
+
+def _relativo(iso: str, hoje: date, futuro: str, passado: str) -> str:
+    """'vence amanhã', 'venceu ontem'... sem número de dias (prazo em dias exige fonte na guarda de saída)."""
+    n = (date.fromisoformat(iso) - hoje).days
+    if n == 0:
+        return f"{futuro} hoje"
+    if n == 1:
+        return f"{futuro} amanhã"
+    if n == -1:
+        return f"{passado} ontem"
+    return f"ainda {futuro}" if n > 1 else f"já {passado}"

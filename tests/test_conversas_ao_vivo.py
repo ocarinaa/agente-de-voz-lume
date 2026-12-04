@@ -349,7 +349,8 @@ async def test_situacao_do_cartao_nao_abre_jornada_de_duvida(h):
     await h.start()
     h.script([text("Sim, o Platinum continua ativo.")])
     await h.say("o Platinum continua funcionando, né?", route("status_operacao", "cartoes"))
-    assert h.conv.state.journeys == set()
+    # Rodada 4 (M1): a situação é jornada B (resolvida pela consultar_operacao), nunca a C
+    assert h.conv.state.journeys == {"B"}
 
 
 async def test_pedido_de_pessoa_vale_ate_ser_atendido(h):

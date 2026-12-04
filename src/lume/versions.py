@@ -41,7 +41,16 @@ from pathlib import Path
 #        roteador não marca confirmação (S06; sonda de 30: 13/30 rótulos errados → 0/30)
 #        depois da final-129d (vale para a oficial-elevenlabs-129): no navegador, a voz da Lume cai para 5% (era 15%)
 #        na detecção da fala do cliente; o cancelamento de eco apagava o começo da fala dita por cima
-AGENT_VERSION = "1.2.9"
+# 1.2.10: rodada 4 ao vivo (roteiro v5): hesitação ("acho que sim") não confirma; pergunta de confirmação ou
+#        promessa de bloqueio sem pendência é barrada (confirmacao_sem_pendencia) e bloqueio/fatura vão sempre ao
+#        especialista dono da ferramenta; "tenta de novo", soma de faturas e "e o Essencial?" não perdem o assunto;
+#        no máximo 2 buscas na base por turno; falha de sistema sozinha não autoriza encaminhamento; mudança de
+#        assunto cancela a pendência; fatura atual = próxima a vencer não paga (KB-FAT-001#7) com as vencidas e o
+#        tempo verbal calculados pela aplicação; operação com data e hora de conclusão; guarda aceita soma de 2 a 4
+#        valores e oferta "se tem taxa"; protocolo ditado não é mascarado como cartão; pausa com fala no ar espera
+#        2,5 s; prompts sem gírias, sem saudação por horário, sem negar ou inventar capacidade; resolução conta
+#        desistência, negação da política e "foi bloqueado?" respondido; turno retirado é cancelado, não silêncio
+AGENT_VERSION = "1.2.10"
 # 1.1: alvos de tempo informativos; dimensão parcial = não observado; completude do áudio
 # 1.2: bloqueio recusado pela API não conta como cartão errado (F03); desconexão do cliente não é silêncio (F04);
 #      WER lê códigos dígito a dígito (V04); S04 sem o termo que a própria cliente diz
