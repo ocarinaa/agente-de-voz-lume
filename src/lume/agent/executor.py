@@ -393,4 +393,8 @@ def _relativo(iso: str, hoje: date, futuro: str, passado: str) -> str:
         return f"{futuro} amanhã"
     if n == -1:
         return f"{passado} ontem"
+    if n == 2:
+        return f"{futuro} depois de amanhã"
+    if n == -2:
+        return f"{passado} anteontem"
     return f"ainda {futuro}" if n > 1 else f"já {passado}"

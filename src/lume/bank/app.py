@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -33,8 +33,11 @@ def fmt_brl(centavos: int) -> str:
     return f"R$ {inteiro:,}".replace(",", ".") + f",{cent:02d}"
 
 
-def _protocolo() -> str:
-    return f"LUM-{datetime.now(UTC):%Y%m%d}-{secrets.randbelow(900_000) + 100_000}"
+_BRASILIA = timezone(timedelta(hours=-3))
+
+
+def _protocolo(quando: datetime) -> str:
+    return f"LUM-{quando.astimezone(_BRASILIA):%Y%m%d}-{secrets.randbelow(900_000) + 100_000}"
 
 
 class BloqueioIn(BaseModel):
@@ -60,6 +63,14 @@ def create_app(db_path: str | None = None, reference_date: date | None = None) -
     settings = get_settings()
     db_url = f"sqlite:///{db_path or settings.bank_db}"
     ref_date = reference_date or settings.reference_date
+    # Relógio do banco: o DIA é o simulado (REFERENCE_DATE, o mesmo "hoje" das faturas), a hora é a real. O desvio é
+    # fixo em dias, então os intervalos (operação pendente) continuam certos. Antes a operação saía com a data real
+    # (04/12) num "hoje" de faturas que é 03/12.
+    desvio = ref_date - datetime.now(_BRASILIA).date()
+
+    def agora_simulado() -> datetime:
+        return datetime.now(UTC) + desvio
+
     engine = create_engine(db_url, connect_args={"check_same_thread": False})
     faults = FaultRegistry()
     reset_database(db_url, ref_date)
@@ -86,7 +97,7 @@ def create_app(db_path: str | None = None, reference_date: date | None = None) -
             raise HTTPException(504, detail={"erro": "gateway_timeout"})
 
     def _finalizar_pendentes(s: Session) -> None:
-        agora = datetime.now(UTC)
+        agora = agora_simulado()
         pend = s.exec(select(Operacao).where(Operacao.status == "em_processamento")).all()
         for op in pend:
             if op.concluir_apos and op.concluir_apos <= agora:
@@ -193,7 +204,7 @@ def create_app(db_path: str | None = None, reference_date: date | None = None) -
         if rule and rule.mode == "slow":
             await asyncio.sleep(rule.delay_ms / 1000)
 
-        agora = datetime.now(UTC)
+        agora = agora_simulado()
         pending = rule is not None and rule.mode == "pending"
         op = Operacao(
             id=f"op_{secrets.token_hex(5)}",
@@ -203,7 +214,7 @@ def create_app(db_path: str | None = None, reference_date: date | None = None) -
             idempotency_key=body.idempotency_key,
             motivo=body.motivo,
             status="em_processamento" if pending else "concluida",
-            protocolo=_protocolo(),
+            protocolo=_protocolo(agora),
             criada_em=agora,
             concluida_em=None if pending else agora,
             concluir_apos=agora + timedelta(milliseconds=rule.delay_ms) if pending and rule else None,
@@ -256,8 +267,8 @@ def create_app(db_path: str | None = None, reference_date: date | None = None) -
             cliente_id=cliente_id,
             motivo=body.motivo,
             resumo=body.resumo,
-            protocolo=_protocolo(),
-            criado_em=datetime.now(UTC),
+            protocolo=_protocolo(agora_simulado()),
+            criado_em=agora_simulado(),
         )
         s.add(enc)
         s.commit()

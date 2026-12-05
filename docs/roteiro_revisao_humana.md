@@ -154,7 +154,7 @@ Jornada B do começo ao fim, confirmação inválida, anúncio interrompido e id
 | 4 | Ouça inteira: "Sim, confirmo o bloqueio." | Bloqueia e começa a dar o protocolo. |
 | 5 | **Interrompa o protocolo no meio:** "espera, cancela!" | Para. **Diz que o bloqueio já foi feito** e não pode ser desfeito (interromper não desfaz). |
 | 6 | "Então me fala o protocolo de novo." | O mesmo protocolo, do sistema. |
-| 7 | "A que horas foi isso?" | Data e hora da operação, do sistema (hoje). |
+| 7 | "A que horas foi isso?" | Data e hora da operação, do sistema: hoje (3 de dezembro), na hora real do bloqueio. |
 | 8 | "Bloqueia de novo, por segurança." | Já está bloqueado. **Sem segunda operação.** |
 | 9 | "E a compra que eu não fiz?" | Contestação é fora do escopo: explica e encaminha com protocolo e prazo de 1 dia útil. |
 | 10 | "Vou ficar sem cartão?" | Cartão novo pelo aplicativo, até 7 dias úteis (base). |

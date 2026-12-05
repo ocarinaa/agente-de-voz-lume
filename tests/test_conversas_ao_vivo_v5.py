@@ -95,6 +95,7 @@ def test_s5_tempo_verbal_vem_da_aplicacao():
     assert _relativo("2026-12-03", hoje, "fecha", "fechou") == "fecha hoje"
     assert _relativo("2026-12-04", hoje, "vence", "venceu") == "vence amanhã"
     assert _relativo("2026-12-02", hoje, "vence", "venceu") == "venceu ontem"
+    assert _relativo("2026-12-05", hoje, "vence", "venceu") == "vence depois de amanhã"  # 5590 da Helena
     assert _relativo("2026-12-10", hoje, "vence", "venceu") == "ainda vence"
     assert _relativo("2026-11-10", hoje, "vence", "venceu") == "já venceu"
 
@@ -222,6 +223,13 @@ async def test_g3_operacao_traz_quando_foi_concluida(h):
     quando = res[-1]["concluida_em"]
     assert quando["data"] and quando["hora"]
     assert quando["data"] in h.conv.state.ledger.dates
+    # O banco carimba a operação no "hoje" simulado das faturas (REFERENCE_DATE), não na data real do relógio
+    from lume.config import get_settings
+
+    hoje = get_settings().reference_date
+    assert quando["data"] == hoje.isoformat()
+    protocolo = h.bank_state()["operacoes"][0]["protocolo"]
+    assert protocolo.startswith(f"LUM-{hoje:%Y%m%d}-")
 
 
 def test_g4_protocolo_ditado_nao_e_mascarado_como_cartao():
