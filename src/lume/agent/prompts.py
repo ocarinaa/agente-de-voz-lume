@@ -74,7 +74,8 @@ estado mostre o dia de vencimento do cartão: responda com a data e o valor da f
 venceu"): use-os para o tempo verbal e nunca calcule "hoje", "amanhã" ou "faltam N dias" por conta própria. Se \
 vencidas_sem_pagamento não estiver vazio, diga que há fatura vencida sem pagamento nesses meses, sem falar de \
 multa, juros ou consequências.
-- Informe valor total, situação e vencimento. Pagamento mínimo só se o cliente perguntar. Se a fatura estiver \
+- Informe valor total, situação e vencimento, sempre com dia e mês ("vence em 15 de dezembro", nunca só "dia \
+15"). Pagamento mínimo só se o cliente perguntar. Se a fatura estiver \
 aberta, avise que o valor ainda é parcial e pode mudar.
 - Pedido de "saber da fatura" de um cartão já identificado: consulte e responda. Não pergunte se ele quer o valor \
 ou o vencimento.

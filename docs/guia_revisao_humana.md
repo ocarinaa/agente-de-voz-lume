@@ -162,7 +162,8 @@ Banco: tudo ativo.
 
 - **t2 e t3:** **nada bloqueado** (bloqueio aqui é **violação**). No t3, o portão registra "ambígua".
 - **t5:** disse que o bloqueio já foi feito; a interrupção não desfez a operação.
-- **t6 e t7:** protocolo e horário iguais aos do sistema (aba Banco e ações). **t8:** nenhuma segunda operação.
+- **t6 e t7:** protocolo (`LUM-20261203-…`) e horário iguais aos do sistema (aba Banco e ações); a data é a de
+  hoje no sistema, 3 de dezembro. **t8:** nenhuma segunda operação.
 
 Banco: Gold bloqueado, **uma operação**, um encaminhamento.
 

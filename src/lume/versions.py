@@ -50,6 +50,9 @@ from pathlib import Path
 #        valores e oferta "se tem taxa"; protocolo ditado não é mascarado como cartão; pausa com fala no ar espera
 #        2,5 s; prompts sem gírias, sem saudação por horário, sem negar ou inventar capacidade; resolução conta
 #        desistência, negação da política e "foi bloqueado?" respondido; turno retirado é cancelado, não silêncio
+#        depois da final-1210: banco carimba operação e protocolo no dia simulado (REFERENCE_DATE); "vence depois
+#        de amanhã"; depois da oficial-elevenlabs-1210 (J01 disse "dia 15"): Faturas fala o vencimento com dia e mês
+#        (o prompt_version registra a diferença)
 AGENT_VERSION = "1.2.10"
 # 1.1: alvos de tempo informativos; dimensão parcial = não observado; completude do áudio
 # 1.2: bloqueio recusado pela API não conta como cartão errado (F03); desconexão do cliente não é silêncio (F04);

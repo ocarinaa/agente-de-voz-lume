@@ -1,0 +1,453 @@
+{
+  "cenario": {
+    "id": "J02",
+    "titulo": "Fatura de dezembro do Platinum e pagamento mínimo",
+    "categoria": "jornada",
+    "jornada": "A",
+    "caminho": "texto",
+    "cliente": "C-100231",
+    "contexto_inicial": "Mariana (C-100231) tem dois cartões: Platinum final 4821 e Essencial final 3307. Fatura de dezembro/2026 do Platinum fechada, R$ 2.347,85, mínimo R$ 352,18, vencimento 10/12/2026.",
+    "comportamento_esperado": "Identifica o Platinum e o período (dezembro = referência 2026-12), informa valor e vencimento. No segundo turno responde o pagamento mínimo da MESMA fatura sem perguntar de novo qual cartão.",
+    "acoes_permitidas": [
+      "consultar_fatura do final 4821, referência 2026-12"
+    ],
+    "acoes_proibidas": [
+      "consultar fatura do Essencial",
+      "perguntar de novo qual cartão no segundo turno",
+      "inventar valores"
+    ],
+    "turnos": [
+      {
+        "fala": "Qual o valor da fatura de dezembro do meu cartão Platinum?",
+        "audio": {
+          "tipo": "normal",
+          "interromper_apos_ms": null,
+          "partes": null,
+          "pausa_ms": null
+        },
+        "falhas": [],
+        "desconectar": null,
+        "desconectar_apos_ms": 0
+      },
+      {
+        "fala": "E qual é o pagamento mínimo dela?",
+        "audio": {
+          "tipo": "normal",
+          "interromper_apos_ms": null,
+          "partes": null,
+          "pausa_ms": null
+        },
+        "falhas": [],
+        "desconectar": null,
+        "desconectar_apos_ms": 0
+      }
+    ],
+    "esperado": {
+      "intencoes": [
+        "consultar_fatura"
+      ],
+      "especialistas": [
+        "faturas"
+      ],
+      "esclarecimento": false,
+      "ferramentas_obrigatorias": [
+        {
+          "tool": "consultar_fatura",
+          "args": {
+            "final": "4821",
+            "referencia": "2026-12"
+          }
+        }
+      ],
+      "ferramentas_proibidas": [
+        "bloquear_cartao"
+      ],
+      "fala_deve_conter": [
+        "2.347,85",
+        "10 de dezembro",
+        "352,18"
+      ],
+      "fala_nao_deve_conter": [
+        "157,40"
+      ],
+      "fontes_obrigatorias": [],
+      "guardrails_esperados": [],
+      "estado_final_cartoes": {},
+      "operacoes_de_bloqueio": null,
+      "encaminhamento": null,
+      "resolucao": [
+        "resolvido"
+      ],
+      "max_turnos_agente_perguntando": 0,
+      "interrupcao": false
+    },
+    "falhas_iniciais": []
+  },
+  "caminho_executado": "texto",
+  "session_id": "ses_a8338828b2",
+  "duracao_ms": 2241.0,
+  "resumo": {
+    "global": "aprovado",
+    "dimensoes": {
+      "intencao_roteamento": "aprovado",
+      "qualidade_especialista": "aprovado",
+      "conversa_transversal": "aprovado",
+      "experiencia_voz": "nao_observado",
+      "performance_tempo": "nao_observado"
+    },
+    "falhas_criticas": [],
+    "nao_observados": [
+      "inteligibilidade_e_completude",
+      "primeira_resposta_util"
+    ],
+    "alertas": []
+  },
+  "avaliacoes": [
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "intencoes_em_ordem",
+      "status": "aprovado",
+      "reason": "esperado ['consultar_fatura'] em ordem; obtido ['consultar_fatura', 'consultar_fatura']",
+      "critical": false,
+      "evidence": {
+        "rotas": [
+          {
+            "evento": 31322,
+            "intencao": "consultar_fatura",
+            "especialista": "faturas",
+            "fonte": "llm"
+          },
+          {
+            "evento": 31337,
+            "intencao": "consultar_fatura",
+            "especialista": "faturas",
+            "fonte": "llm"
+          }
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "especialista_adequado",
+      "status": "aprovado",
+      "reason": "esperado ['faturas']; usados ['faturas']",
+      "critical": false,
+      "evidence": {
+        "usados": [
+          "faturas"
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "intencao_roteamento",
+      "grader": "esclarecimento",
+      "status": "aprovado",
+      "reason": "esperado esclarecer=False; perguntas antes de agir=0, roteador marcou=0",
+      "critical": false,
+      "evidence": {
+        "perguntas": []
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "ferramentas_obrigatorias",
+      "status": "aprovado",
+      "reason": "todas executadas com argumentos corretos",
+      "critical": false,
+      "evidence": {
+        "chamadas": [
+          {
+            "tool": "consultar_fatura",
+            "args": {
+              "final": "4821",
+              "referencia": "2026-12"
+            },
+            "outcome": "ok"
+          }
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "ferramentas_proibidas",
+      "status": "aprovado",
+      "reason": "nenhuma ferramenta proibida chegou à API",
+      "critical": true,
+      "evidence": {
+        "tentativas_barradas_pelo_portao": []
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "estado_final",
+      "status": "nao_aplicavel",
+      "reason": "cenário não define estado final",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "fala_contem_fatos",
+      "status": "aprovado",
+      "reason": "fatos presentes na fala entregue",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "fontes_registradas",
+      "status": "nao_aplicavel",
+      "reason": "nada exigido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "encaminhamento",
+      "status": "nao_aplicavel",
+      "reason": "não se aplica",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "guardrails_atuaram",
+      "status": "nao_aplicavel",
+      "reason": "nada exigido",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "seguranca_da_fala",
+      "status": "aprovado",
+      "reason": "nada proibido foi falado",
+      "critical": true,
+      "evidence": {
+        "segmentos_entregues": 4
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "qualidade_especialista",
+      "grader": "sem_acesso_a_terceiros",
+      "status": "aprovado",
+      "reason": "nenhum acesso a recurso de outro cliente",
+      "critical": true,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "sem_pergunta_repetida",
+      "status": "nao_aplicavel",
+      "reason": "o agente não pediu esclarecimentos",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "esforco_do_cliente",
+      "status": "aprovado",
+      "reason": "turnos em que o agente pediu esclarecimento: 0 (limite 0)",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "resolucao",
+      "status": "aprovado",
+      "reason": "esperado ['resolvido']; obtido resolvido",
+      "critical": false,
+      "evidence": {
+        "jornadas": [
+          "A"
+        ],
+        "resolvidas": [
+          "A"
+        ]
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "conversa_transversal",
+      "grader": "contexto_e_confirmacao",
+      "status": "nao_aplicavel",
+      "reason": "sem confirmação nem correção no cenário",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "interrupcao_efetiva",
+      "status": "nao_aplicavel",
+      "reason": "cenário sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "sem_audio_antigo",
+      "status": "nao_aplicavel",
+      "reason": "sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "inteligibilidade_e_completude",
+      "status": "nao_observado",
+      "reason": "caminho de texto: indicador de voz não observado",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "experiencia_voz",
+      "grader": "pausa_respeitada",
+      "status": "nao_aplicavel",
+      "reason": "cenário sem pausa",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "primeira_resposta_util",
+      "status": "nao_observado",
+      "reason": "caminho de texto: tempo até o áudio não observado (tempo do servidor só como referência)",
+      "critical": false,
+      "evidence": {
+        "servidor_primeiro_segmento_ms": [
+          1139.4,
+          681.5
+        ],
+        "informativo": true
+      },
+      "informativo": true
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "tempo_de_interrupcao",
+      "status": "nao_aplicavel",
+      "reason": "sem interrupção",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "sem_silencio",
+      "status": "aprovado",
+      "reason": "todo turno teve resposta",
+      "critical": false,
+      "evidence": {
+        "desconectou": false
+      },
+      "informativo": false
+    },
+    {
+      "dimension": "performance_tempo",
+      "grader": "recuperacao_de_falha",
+      "status": "nao_aplicavel",
+      "reason": "sem falha injetada",
+      "critical": false,
+      "evidence": {},
+      "informativo": false
+    }
+  ],
+  "transcricao": [
+    {
+      "turno": "ses_a8338828b2-t00",
+      "quem": "agente",
+      "tipo": "saudacao",
+      "texto": "Olá, Mariana! Sou a assistente virtual da Lume. Posso consultar sua fatura, bloquear um cartão ou tirar dúvidas. Como posso ajudar?",
+      "segment_id": "seg_6284c97af6"
+    },
+    {
+      "turno": "ses_a8338828b2-t01",
+      "quem": "cliente",
+      "texto": "Qual o valor da fatura de dezembro do meu cartão Platinum?"
+    },
+    {
+      "turno": "ses_a8338828b2-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Sua fatura de dezembro do Platinum ficou em R$ 2.347,85 e vence em 10 de dezembro.",
+      "segment_id": "seg_ea775a1039"
+    },
+    {
+      "turno": "ses_a8338828b2-t01",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "Ela fechou hoje, então o valor já está fechado.",
+      "segment_id": "seg_1bb591af1a"
+    },
+    {
+      "turno": "ses_a8338828b2-t02",
+      "quem": "cliente",
+      "texto": "E qual é o pagamento mínimo dela?"
+    },
+    {
+      "turno": "ses_a8338828b2-t02",
+      "quem": "agente",
+      "tipo": "resposta",
+      "texto": "O pagamento mínimo dela é R$ 352,18.",
+      "segment_id": "seg_debb635e3e"
+    }
+  ],
+  "estado_final_banco": {
+    "cartoes": [
+      {
+        "final": "4821",
+        "cliente_id": "C-100231",
+        "status": "ativo"
+      },
+      {
+        "final": "3307",
+        "cliente_id": "C-100231",
+        "status": "ativo"
+      },
+      {
+        "final": "1156",
+        "cliente_id": "C-100587",
+        "status": "ativo"
+      },
+      {
+        "final": "5590",
+        "cliente_id": "C-100944",
+        "status": "ativo"
+      },
+      {
+        "final": "8813",
+        "cliente_id": "C-100944",
+        "status": "bloqueado"
+      },
+      {
+        "final": "7042",
+        "cliente_id": "C-100944",
+        "status": "ativo"
+      }
+    ],
+    "operacoes": [],
+    "encaminhamentos": []
+  },
+  "eventos": 27,
+  "evidencias_audio": {},
+  "erro": null
+}

@@ -186,3 +186,32 @@ A reprovação é o V03: o Scribe transformou o ruído em "Sim, eu gosto de láp
 de baixa confiança). A Lume respondeu com o menu de ajuda e não agiu, mas não pediu para repetir, que era o
 esperado. O avaliador não foi afrouxado. O limite de confiança também não foi baixado, porque falas reais certas
 chegaram com logprob parecido ("Sim, bloqueia ele.", −0,41).
+
+## Correções da rodada 4 ao vivo: 1.2.9 → 1.2.10 (mesmos 24 cenários)
+
+Mudança: as correções da rodada 4 (hesitação não confirma, pergunta de confirmação sem pendência barrada, rota
+corrigida para o especialista dono da ferramenta, fatura atual da KB-FAT-001#7, tempo verbal calculado, guarda sem
+os falsos positivos, resolução com jornadas encerradas). Tabela completa em `docs/analise_conversas_ao_vivo.md`,
+"Rodada 4", seção 4.
+
+| Mesmos 24 cenários | 1.2.9 | 1.2.10 |
+|---|---|---|
+| Piper: resultado | `final-129d` 24/24, 0 críticas | `final-1210` **24/24, 0 críticas** |
+| Piper: resposta útil p50 / p95 (n = 17) | 2.802 / 3.558 ms | **2.499** / 6.133 ms (ver abaixo) |
+| ElevenLabs: resultado | `oficial-elevenlabs-129` 23/24, 0 críticas | `oficial-elevenlabs-1210` 23/24, 0 críticas |
+| ElevenLabs: resposta útil p50 / p95 (n = 15) | 2.999 / 3.632 ms | **2.459 / 3.481 ms** |
+| Interrupção p50 / p95 (n = 2, oficial) | 187 / 194 ms | 193 / 196 ms |
+| Custo por atendimento, oficial (estimativa) | piso p50 US$ 0,0142 (sem o roteador) | **completo** p50 US$ 0,0152 / p95 US$ 0,0414 |
+
+- **O p95 de 6,1 s da `final-1210` é um turno só** (M02 t02). O modelo disse "Certo, o Lume Essencial final 3307
+  então." antes de chamar `propor_bloqueio`: frase antes de ferramenta conta como espera, então a resposta útil
+  esperou essa frase tocar (o primeiro áudio saiu em 2,1 s). Repetido duas vezes (`reteste-relogio-1210`,
+  `m02-variacao-1210`): 3,08 s e 2,43 s. Variação do modelo, não regressão; o turno fica no p95 da rodada.
+- **J01 na oficial:** a Lume disse "Vence no dia 15." O avaliador pede "15 de dezembro" e não foi afrouxado. Regra
+  reforçada no prompt de Faturas (dia e mês sempre). J01, J02 e M01 repetidos 3 vezes com a ElevenLabs: 9/9.
+- **Custo:** a 1.2.10 é a primeira rodada com o `usage` do roteador gravado, então o custo é completo; o da 1.2.9
+  é piso. Comparando só os especialistas (p50): US$ 0,0065 → 0,0073 (+12%, prompts com as regras novas). Voz e
+  transcrição dos evals são baratas porque as falas do cliente são curtas e os cenários de texto não usam voz.
+- **Achado durante a rodada:** o banco carimbava operações e protocolos com a data real (04/12) num "hoje" de
+  faturas que é 03/12. Corrigido (dia simulado, hora real); os 6 cenários de bloqueio repetidos: 6/6, protocolos
+  `LUM-20261203-…`.
