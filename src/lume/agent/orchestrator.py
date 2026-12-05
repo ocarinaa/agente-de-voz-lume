@@ -94,6 +94,7 @@ _CARD_KB = re.compile(
     r"debito\w* automatic\w*|assinatura\w*|desbloque\w*)\b"
 )
 # Conversas 1 e 4: pergunta de fatura de outro período ("a próxima", "a de novembro") exige consulta nova.
+_WHY = re.compile(r"\b(por que|porque|como funciona|como e que funciona|qual a regra)\b")
 _PERIODO = re.compile(
     r"\b(proxim\w*|anterior|passad\w*|mes que vem|janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|"
     r"setembro|outubro|novembro|dezembro)\b"
@@ -581,9 +582,9 @@ class Conversation:
                 # recusa os demais. Conversas 1 e 3 (04/12): o modelo encaminhava sem pedido e sem esperar o "sim".
                 st.escalation_motives = self._escalation_motives(route, utterance)
 
-                # 5. especialista
-                turn_msgs.append(self._user_msg(utterance, notes))
+                # 5. especialista (a mensagem do cliente vai com as notas depois da decisão sobre ferramenta)
                 if farewell:
+                    turn_msgs.append(self._user_msg(utterance, notes))
                     text = f"Obrigada pelo contato, {st.cliente_nome.split()[0]}. Até logo!"
                     self.emit("despedida_da_aplicacao", {})
                     yield self._new_segment(text, "resposta")
@@ -596,7 +597,7 @@ class Conversation:
                 # Só na primeira vez de cada cartão: depois o dado já está na conversa e repetir a consulta só atrasa
                 # (conversa 1 de 04/12: "pode repetir?" refez a consulta; no "valor mínimo" o modelo, obrigado a
                 # consultar, escolheu o cartão errado). Valor sem consulta continua barrado pela guarda de saída.
-                force = None
+                force: tuple[str, ...] = ()
                 target = (cited & own and next(iter(cited & own)) if len(cited & own) == 1 else None) or (
                     st.cards[0].final if len(st.cards) == 1 else st.focus_final
                 )
@@ -616,13 +617,20 @@ class Conversation:
                         or _PERIODO.search(normalize(utterance))
                     )
                 ):
-                    force = "consultar_fatura"
-                    self.emit("tool_required", {"tool": force, "motivo": "dado_de_fatura"})
+                    force = ("consultar_fatura",)
+                    self.emit("tool_required", {"tool": "consultar_fatura", "motivo": "dado_de_fatura"})
+                    if route["intencao"] == "duvida_fatura" and _WHY.search(normalize(utterance)):
+                        # Sonda do 1.2.11: com a consulta obrigatória, "por que fecha em novembro?" recebia as datas
+                        # e "não tenho a explicação" (3/3), mas a regra (7 dias antes do vencimento) está na base.
+                        force += ("buscar_conhecimento",)
+                        self.emit("tool_required", {"tool": "buscar_conhecimento", "motivo": "regra_da_base"})
+                        notes.append("Explique a regra da base usando os dados da fatura consultada.")
                 elif route["intencao"] == "status_operacao" and specialist == "cartoes" and target:
                     # "O Platinum foi bloqueado?" se responde com consultar_operacao, não de memória. Sessão nova de
                     # 04/12 (depois de fechar a aba): a Lume disse que não havia registro sem ter consultado.
-                    force = "consultar_operacao"
-                    self.emit("tool_required", {"tool": force, "motivo": "situacao_da_operacao"})
+                    force = ("consultar_operacao",)
+                    self.emit("tool_required", {"tool": "consultar_operacao", "motivo": "situacao_da_operacao"})
+                turn_msgs.append(self._user_msg(utterance, notes))
                 async for seg in self._specialist_loop(specialist, turn_msgs, metrics, t0, force):
                     metrics.setdefault("first_segment_ms", round((time.perf_counter() - t0) * 1000, 1))
                     yield seg
@@ -696,7 +704,7 @@ class Conversation:
             st.focus_final = outro
             self._route_note = f"O cliente se refere ao OUTRO cartão: o final {outro}. Atenda o pedido para ele agora."
             new, motivo = st.last_data_route, "outro_cartao"
-        elif intent == "status_operacao" and _CARD_KB.search(norm):
+        elif intent in ("status_operacao", "saudacao", "fora_do_escopo", "incompreensivel") and _CARD_KB.search(norm):
             new, motivo = ("duvida_cartao", "atendimento"), "duvida_da_base"
         elif intent in _OWNER and route["especialista"] != _OWNER[intent]:
             # Só Cartões tem propor_bloqueio e só Faturas tem consultar_fatura: sem isso, Faturas ou Atendimento
@@ -742,7 +750,7 @@ class Conversation:
         return route, ms
 
     async def _specialist_loop(
-        self, specialist: str, turn_msgs: list[dict], metrics: dict, t0: float, force_tool: str | None = None
+        self, specialist: str, turn_msgs: list[dict], metrics: dict, t0: float, force_tool: tuple[str, ...] = ()
     ) -> AsyncIterator[Segment]:
         st = self.state
         system, tools = SPECIALIST_PROMPTS[specialist], tool_definitions(specialist)
@@ -768,7 +776,8 @@ class Conversation:
                         system,
                         self._clean(st.history) + turn_msgs,
                         tools,
-                        force_tool=force_tool if iteration == 1 else None,
+                        # ferramentas exigidas pela aplicação, uma por iteração, na ordem
+                        force_tool=force_tool[iteration - 1] if iteration <= len(force_tool) else None,
                     )
                     deltas = aiter(stream)
                     async for delta in deltas:

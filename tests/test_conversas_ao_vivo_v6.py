@@ -196,3 +196,35 @@ async def test_b6_pronto_antes_da_confirmacao_vira_certo(h):
     h.script([tool("propor_bloqueio", final="4821", motivo="perda")], [text("Pronto, Mariana. " + ASK_4821)])
     segs = await h.say("perdi meu cartão platinum, quero bloquear", route("bloquear_cartao", "cartoes"))
     assert segs[0].text.startswith("Certo, Mariana") and h.events("frase_ajustada")
+
+
+# ---------------------------------------------------------------- sonda com o modelo real (1.2.11)
+async def test_b3_cartao_novo_vai_para_a_base_mesmo_roteado_como_saudacao(h):
+    """Sonda: "Eu vou ficar sem cartão?" foi roteado como saudação ou fora do escopo (0/3 na base)."""
+    await h.start()
+    h.script([text("O cartão novo é pedido pelo aplicativo e chega em até 7 dias úteis.")])
+    await h.say("Eu vou ficar sem cartão?", route("saudacao", "atendimento"))
+    fix = [e["payload"] for e in h.events("rota_corrigida")]
+    assert fix[-1]["motivo"] == "duvida_da_base" and fix[-1]["para"] == "duvida_cartao"
+
+
+async def test_a5_duvida_de_por_que_exige_a_fatura_e_depois_a_regra_da_base(tmp_path):
+    """Sonda: "por que meu Essencial que vence dia cinco fecha em novembro?" recebia só as datas e "não tenho a
+    explicação" (3/3). A aplicação exige a consulta da fatura e, em seguida, a busca da regra na base."""
+    h = Harness(tmp_path, cliente_id=HELENA)
+    await h.start()
+    h.script(
+        [tool("consultar_fatura", final="5590")],
+        [tool("buscar_conhecimento", pergunta="por que o fechamento cai antes do vencimento")],
+        [text("Fecha 7 dias corridos antes do vencimento: 28 de novembro, para vencer em 5 de dezembro.")],
+    )
+    await h.say("Por que meu Essencial que vence dia cinco fecha em novembro?", route("duvida_fatura", "faturas"))
+    assert [e["payload"]["tool"] for e in h.events("tool_required")] == ["consultar_fatura", "buscar_conhecimento"]
+    assert not h.guardrails()
+
+
+async def test_a5_pergunta_de_dado_sem_por_que_exige_so_a_fatura(h):
+    await h.start()
+    h.script([tool("consultar_fatura", final="4821", referencia="2027-01")], [text("Fecha em 3 de janeiro.")])
+    await h.say("Quando fecha a próxima do Platinum?", route("duvida_fatura", "faturas"))
+    assert [e["payload"]["tool"] for e in h.events("tool_required")] == ["consultar_fatura"]

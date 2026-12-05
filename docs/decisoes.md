@@ -112,9 +112,13 @@ não mede sotaque. Toda reprovação é lida na evidência antes de virar "bug d
   A fala do cliente segue a retenção padrão da ElevenLabs; senha e código ditos são mascarados no texto e o
   áudio dessa fala não é guardado localmente.
 - **Fim de turno:** VAD (0,6 s de silêncio, entra na latência) + heurística de frase pendurada, sem modelo semântico.
-- **Latência:** primeira resposta útil p50 2,8 s e p95 3,6 s (n = 17) na rodada `final-129d` (1.2.9); era 3,8 /
-  4,5 s no 1.2.8 (keepalive nas conexões, VAD em 0,6 s, espera em 3,5 s; ver [antes_depois.md](antes_depois.md)).
-  Piso estrutural: ~0,6 s de VAD, ~0,5 s de STT e duas chamadas ao LLM antes da 1ª frase.
+- **Latência:** primeira resposta útil p50 2,6 s e p95 3,4 s (n = 14) na oficial `oficial-elevenlabs-1211`,
+  acima do alvo experimental de 3 s. Piso estrutural: ~0,6 s de VAD, ~0,5 s de STT pela rede, roteador ~0,35 s e
+  duas chamadas ao LLM nos turnos com ferramenta. Cortes avaliados: tirar o roteador da confirmação (−0,35 s)
+  foi **recusado**, porque a confirmação do bloqueio perde um dos dois sinais independentes (R-17). A aplicação
+  chamar `consultar_fatura` antes do modelo (−0,4 a −0,7 s só nos turnos de fatura) foi **adiado**: dois caminhos
+  para a mesma ferramenta e o período interpretado pela aplicação, às vésperas da entrega. Histórico em
+  [antes_depois.md](antes_depois.md).
 - **Amostra:** 10 cenários de áudio dão n pequeno; os percentis servem para investigar, não para benchmark.
 - **Escala:** um processo e SQLite atendem o protótipo local, não produção. A identidade é simulada pela escolha
   na tela inicial.

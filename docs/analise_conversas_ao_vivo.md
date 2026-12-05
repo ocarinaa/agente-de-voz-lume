@@ -545,3 +545,26 @@ Primeira resposta útil: p50 2,50 → 2,99 s, p95 6,13 → 4,48 s (n = 17). Deco
 
 Somadas, as diferenças dão cerca de 0,47 s e explicam a subida. Nenhuma dessas etapas mudou no 1.2.11: é ambiente
 (rede e CPU ocupada). O p95 caiu porque não houve o turno com frase antes da ferramenta do M02 da 1.2.10.
+
+## 6. Sonda com o modelo real e rodada oficial (1.2.11)
+
+**Sonda (caminho de texto, Cerebras, 3 repetições por caso, ~US$ 0,20).** Mediu as correções que dependem do
+prompt.
+
+- Na primeira passada, 4 de 6 casos ficaram certos:
+  - **fraude:** ofereceu o bloqueio;
+  - **"melhor guia de compra":** buscou na base e explicou o melhor dia de compra;
+  - **novo bloqueio:** propôs de novo sem repetir a explicação;
+  - **"acho que sim":** reformulou a pergunta.
+- Dois casos falharam e foram corrigidos:
+  - **"Vou ficar sem cartão?"** foi roteado como saudação ou fora do escopo, então a rota da base passou a valer
+    para essas intenções também. Com contexto (no meio de um bloqueio): 3/3.
+  - **"Por que fecha em novembro?"** recebia as datas e "não tenho a explicação". A aplicação passou a exigir, em
+    sequência, `consultar_fatura` e `buscar_conhecimento`: 3/3, com a regra dos 7 dias explicada.
+
+**Rodada oficial `run_20261205_195445_oficial-elevenlabs-1211`: 24/24, 0 críticas.**
+
+- Primeira resposta útil: p50 2,62 s / p95 3,43 s (n = 14). Na oficial do 1.2.10 era 2,46 / 3,48 s (n = 15).
+- Interrupção: p95 200 ms.
+- J01 (reprovado na oficial do 1.2.10) agora aprova.
+- V03: o esclarecimento ficou "não observado", porque o VAD descartou o ruído. Não conta como aprovado.
