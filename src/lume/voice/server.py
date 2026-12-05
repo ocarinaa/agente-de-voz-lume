@@ -43,7 +43,7 @@ from lume.observability.acoes import registrar_estado_final
 from lume.observability.api import router as observability_router
 from lume.observability.store import EventStore, mask_text
 from lume.observability.telemetry import setup_tracing
-from lume.voice.fala import para_fala
+from lume.voice.fala import para_fala, pausada
 from lume.voice.gravacao import intervalos_relativos, silenciar
 from lume.voice.stt import corrigir_mes_curto
 
@@ -611,6 +611,8 @@ class VoiceSession:
         first_ms, pcm, error = None, bytearray(), None
         header = struct.pack("<I", seq)
         falado = para_fala(seg.text)  # só pronúncia; o texto já foi aprovado pela política de saída
+        if self.conv.state.voz_lenta:  # o cliente pediu "mais devagar": pausas nas vírgulas
+            falado = pausada(falado)
         anterior = self.last_spoken.get(seg.response_id)  # continuidade da entonação dentro da resposta
         self.last_spoken = {seg.response_id: falado}
         try:

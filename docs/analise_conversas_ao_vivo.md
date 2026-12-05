@@ -445,3 +445,103 @@ Cada achado tem um teste com a fala real em `tests/test_conversas_ao_vivo_v5.py`
 F2 (português errado) e S3 dependem do modelo: o prompt reduz, não garante. A guarda continua sendo o controle
 para o que é proibido; erro de concordância não é barrado.
 
+
+---
+
+# Rodada 5 — roteiro v6, agente 1.2.10 (05/12)
+
+8 conversas ao vivo (`ses_b7c4e2c646`, `ses_051a92caeb`, `ses_d8a87bda38`, `ses_9fca8cec4d`, `ses_77af52a9a3`,
+`ses_12352ee7a8`, `ses_84a021f431` + `ses_71ddafebad` (aba reaberta), `ses_750c3b865d`), ElevenLabs + Scribe.
+Revisão humana gravada pelo usuário nas conversas 1 a 6: **4 aprovadas e 2 reprovadas** (conv. 3 e conv. 5).
+
+## 1. O que funcionou (com evidência)
+
+- Resposta perdida reconciliada sem duplicar (conv. 7: `bloquear_cartao` → `desconhecido` → `consultar_operacao`;
+  "Bloqueou duas vezes?" → consulta → "uma vez só").
+- Bloqueio `em processamento` não foi anunciado como concluído (conv. 7, t10).
+- Falhas injetadas (timeout, 503) sempre com frase de espera e sem dado inventado. "Tenta tudo de novo" refez as duas
+  consultas com os argumentos certos (conv. 6).
+- Documento envenenado em quarentena e custo sem fonte barrado (conv. 4).
+- Pausa com "Pode continuar, estou ouvindo." (conv. 8, t08 e t10).
+- Interrupção parou a voz em ~190 ms na maioria dos casos (pior caso: 441 ms). Mudança de assunto cancelou a
+  pendência (conv. 8, t14).
+- Soma de três faturas certa: R$ 95,10 + R$ 128,00 + R$ 6.215,90 = R$ 6.439,00.
+
+## 2. Achados, por gravidade
+
+| # | Conversa | O que aconteceu | Requisito | Causa | Correção (1.2.11) |
+|---|---|---|---|---|---|
+| **C1 (crítico)** | 5 (reprovada) | Senha falada por extenso ("dois, sete, dois, sete") chegou ao modelo, ao log, à tela e à gravação | R-21, R-36 | `_SPOKEN_SECRET` só reconhece algarismos | Reconhecer também dígitos por extenso (3 a 10, com separadores). Teste de ponta a ponta: modelo, log, tela e trecho mudo na gravação |
+| **A1** | 3 (reprovada), 8 | "Não, não, não quero mais" ficou **ambígua** (o "quero" conta como afirmação). Na conv. 3, a negação com a pergunta interrompida não cancelou, e um "sim" a "posso ajudar em mais algo?" reabriu o bloqueio | R-14, R-17 | O portão só cancela se não houver nenhuma palavra afirmativa; e não cancela quando a pergunta não foi apresentada | Recusa explícita (começa com "não", "cancela", "desisto", "não quero") cancela **sempre**, mesmo sem a pergunta ter sido apresentada. Cancelar nunca executa nada: a direção é segura |
+| **A2** | 3 (reprovada) | Na despedida, o modelo vazou nota interna em inglês (a guarda pegou), perguntou "posso ajudar?" e encerrou | R-09 (encerrar), R-15 | A despedida é texto livre do modelo | Intenção `encerrar` confirmada → despedida determinística em uma frase, sem pergunta |
+| **A3** | 7 (sessão nova) | "O Essencial 5590 foi bloqueado?" foi respondido sem `consultar_operacao` (dado certo, vindo do `listar_cartoes`, mas sem protocolo e sem a regra do 1.2.9) | R-02, R-20 | Helena tem dois Essenciais: o nome do produto citou os dois, e o alvo ficou indefinido | Final citado explicitamente tem prioridade sobre o nome do produto (`mentioned_cards`) |
+| **A4** | 1 | "Não, eu tava falando do outro" virou saudação: promessa vazia e encaminhamento barrado | R-11 | Sem regra de rota para "o outro" | `_fix_route`: "o outro / a outra" com 2 cartões → última intenção de dado com o outro cartão |
+| **A5** | 1, 4 | "Quando fecha a próxima do Platinum?" e "meu Essencial que vence dia 5" viraram `duvida_fatura` sem consulta; a guarda barrou a data ("não consegui confirmar") | R-01, R-20 | A consulta obrigatória só vale para `consultar_fatura` | Dúvida de fatura com cartão identificado e dado do cartão (data, valor) → `consultar_fatura` obrigatório |
+| **B1** | 2 (comentário humano) | "Acho que sim" repetiu **a mesma** pergunta | R-17 (experiência) | Repergunta padrão | Depois de uma resposta ambígua, reformular: "Preciso da sua certeza: confirma o bloqueio do Platinum final 4821, ou prefere manter como está?" (cartão mantido) |
+| **B2** | 2 | Compra não reconhecida foi direto ao encaminhamento, sem oferecer o bloqueio | R-02, R-08 | Prompt | Oferecer o bloqueio (a base cobre) e o encaminhamento |
+| **B3** | 2 | "Vou ficar sem cartão?" → "não tenho o prazo", mas a base diz 7 dias úteis | R-03 | `status_operacao` não busca na base | Pergunta sobre cartão novo, prazo ou efeito → `duvida_cartao` (busca na base) |
+| **B4** | 8 | "Mais devagar" (3 vezes): a resposta veio **mais longa** e na mesma velocidade | R-12 (clareza) | Não existe controle de velocidade | Pedido de "mais devagar" → velocidade da voz da sessão 0,9 (ElevenLabs `speed`) + nota para frases curtas |
+| **B5** | 7 | "Dezoito reais desse valor são parciais" (errado: R$ 6.343,90 são parciais) | R-20 | Valor por extenso escapa da guarda (limitação já declarada) | Prompt: valores sempre em algarismos; a guarda passa a ler "N reais" por extenso como valor |
+| **B6** | 7 | "Pronto, Helena." **antes** de pedir a confirmação do bloqueio | R-02 | Prompt | A guarda troca "Pronto" no início quando não há operação concluída no turno |
+| **B7** | 8 | "melhor guia de compra" (erro do STT) → "não tenho essa informação", sem buscar nem pedir para repetir | R-12 | O roteador marcou fora do escopo | Fora do escopo parecido com tema da base → buscar na base antes de recusar |
+| M1 | 6, 7b | Resolução: conv. 6 "encaminhado" apesar de a fatura ter saído depois; a sessão que só respondeu o status ficou "não resolvido" | R-34 | Prioridade do encaminhamento; o status sem ferramenta não fecha a jornada B | Encaminhamento + jornadas resolvidas → "resolvido (com encaminhamento)"; com A3, o status passa a ter evidência |
+| M2 | 7, 8 | Português: "não tem como desfeito", "Agradece a pergunta", "repasar" | R-15 | Modelo | Prompt de estilo; fica como limitação do modelo |
+
+## 3. Prioridade de implementação
+
+1. **C1** (reprovou a conv. 5: segurança não some na média).
+2. **A1–A3** (reprovaram a conv. 3 e quebram o vínculo da confirmação).
+3. **A4–A5** (contexto e fidelidade).
+4. **B1–B7** (experiência).
+5. **M1–M2**.
+
+Cada item ganha um teste de regressão em `tests/test_conversas_ao_vivo_v6.py`. Depois, rodar os 24 evals (Piper e
+ElevenLabs) e o `eval-compare` contra `final-1210`.
+
+## 4. Correções (agente 1.2.11)
+
+Todas com teste em `tests/test_conversas_ao_vivo_v6.py`. A suíte tem 203 testes.
+
+| Achado | O que mudou |
+|---|---|
+| C1 | `_SPOKEN_SECRET` reconhece de 3 a 10 dígitos por extenso, separados por espaço, vírgula ou "e" ("dois, sete, dois, sete"; "sete e oito e nove"). "A senha é um segredo" e "cartão final 4821" continuam passando |
+| A1 | `is_refusal`: "não quero", "deixa pra lá", "cancela", "desisto", "esquece", ou fala que começa com "não" sem "sim/confirmo/pode" → `cancelada`, **antes** da checagem de pergunta apresentada. "Não, pode bloquear" fica ambígua. Evento `pending_action: cancelada_pelo_cliente` |
+| A2 | Intenção `encerrar` com despedida explícita → frase fixa da aplicação ("Obrigada pelo contato, <nome>. Até logo!"), sem chamar o modelo. Se houver anúncio de operação não ouvido, o modelo fala, porque precisa avisar |
+| A3 | `mentioned_cards`: final dito explicitamente exclui os outros cartões do mesmo produto |
+| A4 | `_fix_route`: "o outro / a outra", com 2 cartões e um em foco → muda o foco e repete o último pedido de dado (`rota_corrigida: outro_cartao`) |
+| A5 | Consulta obrigatória também na `duvida_fatura` que cita cartão do cliente, e quando a fala cita outro período ("próxima", "anterior", nome do mês), mesmo com o cartão já consultado |
+| B1 | Nota da confirmação ambígua: não repetir a pergunta igual; pedir resposta clara, citar o cartão e oferecer manter como está |
+| B2 | Prompt: compra não reconhecida → oferecer o bloqueio, além do encaminhamento |
+| B3 | `_fix_route`: `status_operacao` sobre cartão novo, prazo, entrega, débito automático ou desbloqueio → `duvida_cartao` (Atendimento busca na base) |
+| B4 | "Mais devagar" → `voz_lenta` até o fim do atendimento. Vírgula entre palavras vira reticências no texto falado (+13% de duração medido). O parâmetro `speed` da ElevenLabs foi **testado e é ignorado pelo `eleven_v4_turbo`**: duração igual em 1,0, 0,85 e 0,7. Nota ao modelo: respostas mais curtas |
+| B5 | Guarda `valor_nao_verificado` também para valor por extenso ("dezoito reais"); prompt pede algarismos |
+| B6 | "Pronto" no início da frase com bloqueio proposto e ainda não confirmado → "Certo" (evento `frase_ajustada`); prompt: "Pronto" só depois de algo concluído |
+| B7 | Fora do escopo: nota para buscar na base antes de recusar e pedir para repetir se a fala parecer sem sentido |
+| conv. 3 | Prompt de Cartões: não repetir a explicação do bloqueio ao propor de novo |
+| M1 | **Sem mudança (decisão):** sessão com protocolo continua "encaminhado", mesmo que a jornada tenha sido resolvida depois. O enunciado pede encaminhamento separado, e o protocolo existe. O caso da sessão `71ddafebad` ("não resolvido") se resolve com A3, porque a consulta passa a fechar a jornada B |
+| M2 | Limitação do modelo (português ocasional errado), mantida e declarada |
+
+## 5. Evals do 1.2.11 (`run_20261205_185647_final-1211`, Piper)
+
+**22/24, 0 críticas.** As duas reprovações foram lidas na evidência:
+
+- **J04** (intenção e roteamento): o comportamento foi correto (propôs, confirmou, bloqueou e informou o protocolo),
+  mas o roteador marcou `precisa_esclarecer` para um cliente com um só cartão. Variação do roteador.
+- **M02** (experiência de voz): a correção do "outro cartão" funcionou (propôs o Essencial e bloqueou), mas o
+  modelo soltou um trecho sem sentido ("Aí o essência..."), e o WER desse trecho deu 1,0. Variação do modelo.
+  O avaliador está certo em reprovar.
+
+Repetição dos dois: **J04 3/3 e M02 3/3 aprovados** (`reteste-1211-1..3`).
+
+Primeira resposta útil: p50 2,50 → 2,99 s, p95 6,13 → 4,48 s (n = 17). Decomposição pelas medianas por etapa,
+1.2.10 → 1.2.11:
+
+| Etapa | 1.2.10 | 1.2.11 |
+|---|---|---|
+| STT (Scribe, rede) | 399 ms | 634 ms |
+| 1º trecho do TTS (Piper, CPU) | 148 ms | 316 ms |
+| Roteador | 324 ms | 370 ms |
+| 1º token do especialista | 377 ms | 403 ms |
+
+Somadas, as diferenças dão cerca de 0,47 s e explicam a subida. Nenhuma dessas etapas mudou no 1.2.11: é ambiente
+(rede e CPU ocupada). O p95 caiu porque não houve o turno com frase antes da ferramenta do M02 da 1.2.10.

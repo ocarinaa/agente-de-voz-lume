@@ -110,6 +110,7 @@ class SessionState:
     # jornadas encerradas sem execução, com motivo observável (cliente desistiu, política negou): não contam como
     # "não resolvido" (rodada 4, M1)
     journeys_closed: dict[str, str] = field(default_factory=dict)
+    voz_lenta: bool = False  # o cliente pediu "mais devagar": a voz fica mais lenta até o fim do atendimento
     current_intent: str | None = None  # intenção do turno (depois das correções de rota)
     sources: list[str] = field(default_factory=list)
     escalated_protocol: str | None = None

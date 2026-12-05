@@ -36,3 +36,13 @@ def para_fala(texto: str) -> str:
     t = _PROTOCOLO.sub(_protocolo, texto)
     t = _FINAL.sub(lambda m: m.group(1) + ", ".join(m.group(2)), t)
     return _LUME.sub("Lúmi", t)
+
+
+# Fala pausada: depois de "mais devagar" (rodada 5, conversa 8), cada vírgula entre palavras vira reticências, que a
+# voz lê como pausa (~13% mais tempo numa frase de fatura, medido com a ElevenLabs v4 turbo). O parâmetro de
+# velocidade da ElevenLabs foi testado e é ignorado por esse modelo. Vírgula entre dígitos (final, protocolo) fica.
+_VIRGULA_ENTRE_PALAVRAS = re.compile(r",\s+(?=[^\W\d])")
+
+
+def pausada(texto: str) -> str:
+    return _VIRGULA_ENTRE_PALAVRAS.sub("... ", texto)

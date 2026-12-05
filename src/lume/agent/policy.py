@@ -172,6 +172,24 @@ _NEG = re.compile(
 _HEDGE = re.compile(
     r"\b(acho|acredito|talvez|sei la|nao sei|pode ser|provavelmente|sera|hmm+|hum+|tipo assim|mais ou menos)\b"
 )
+# Recusa explícita: cancela a pendência mesmo com palavra afirmativa ("não, não, não QUERO mais") e mesmo com a
+# pergunta interrompida. Rodada 5 (05/12): conversa 8 ficou "ambígua" e na conversa 3 a recusa com a pergunta
+# interrompida manteve a pendência, e um "sim" a "posso ajudar em mais algo?" reabriu o bloqueio. Cancelar nunca
+# executa nada: errar para este lado é seguro.
+_REFUSAL = re.compile(
+    r"\b(nao quero|nao precisa|nao (vou |quero )?bloque\w*|cancela\w*|desist\w*|deixa pra la|mudei de ideia|"
+    r"melhor nao|esquece|nao,? nao)\b"
+)
+_STRONG_YES = re.compile(r"\b(sim|confirmo|pode)\b")
+
+
+def is_refusal(norm: str) -> bool:
+    """Recusa clara. "Não sei" é hesitação (ambígua, a pergunta é refeita), não recusa."""
+    if _REFUSAL.search(norm):
+        return True
+    return norm.startswith("nao") and not _STRONG_YES.search(norm) and not _HEDGE.search(norm)
+
+
 _QUESTION_START = re.compile(r"^(quanto|qual|quais|como|quando|por que|porque|o que|onde|sera)\b")
 
 
@@ -225,7 +243,13 @@ def mentioned_cards(state: SessionState, text: str) -> set[str]:
     """Cartões do cliente citados por final ou nome do produto; finais de terceiros aparecem como estão."""
     norm = normalize(text)
     finals = mentioned_finals(text)
+    # Final dito explicitamente tem prioridade sobre o nome do produto: "o Essencial 5590" é só o 5590, mesmo que a
+    # cliente tenha dois Essenciais (rodada 5, conversa 7: o nome citou os dois e a consulta obrigatória não disparou).
+    by_final = {c.final: c for c in state.cards}
+    produtos_com_final = {by_final[f].produto for f in finals if f in by_final}
     for c in state.cards:
+        if c.produto in produtos_com_final:
+            continue
         produto = normalize(c.produto.replace("Lume ", ""))
         if re.search(rf"\b{re.escape(produto)}\b", norm):
             finals.add(c.final)
@@ -261,6 +285,9 @@ class ConfirmationGate:
         if cited and p.final not in cited:
             p.status = "invalidada"
             return ConfirmationResult("invalidada", f"cliente citou outro cartão ({sorted(cited)})", signals)
+        if is_refusal(norm):
+            p.status = "cancelada"
+            return ConfirmationResult("cancelada", "cliente recusou explicitamente", signals)
         if p.status == "aguardando_apresentacao":
             # a pergunta não chegou a ser ouvida (ex.: interrompida) — nenhum "sim" vale ainda
             return ConfirmationResult("nao_apresentada", "pergunta de confirmação não foi entregue", signals)

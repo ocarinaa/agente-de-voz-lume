@@ -19,7 +19,8 @@ Regras (determinísticas, ~dezenas de microssegundos por frase):
                               típica de outra língua ("pouvez", "you"): a voz leria errado ou em outro idioma
 Valores: um valor em R$ vale se veio de ferramenta OU se é a soma de 2 a 4 valores verificados ("as duas faturas
 somam R$ 2.505,25"; "outubro, novembro e dezembro dão R$ 8.760,08"), conta que a aplicação confere.
-Limitação: análise por padrões em texto; não entende paráfrases muito livres (ex.: valor por extenso).
+Valor escrito por extenso ("dezoito reais") não é conferível e é barrado (o prompt pede algarismos).
+Limitação: análise por padrões em texto; não entende paráfrases muito livres.
 """
 
 from __future__ import annotations
@@ -87,6 +88,14 @@ _FOREIGN_WORD = re.compile(
     r"\b(pouvez|vous|votre|merci|s il vous|please|thank|you|your|the|usted|ustedes|puede|gracias)\b"
 )
 # "Pode confirmar?", "Você confirma o bloqueio?", "vou bloquear os dois": pedido de confirmação ou promessa de bloqueio
+# Valor por extenso ("dezoito reais"): a guarda não confere número escrito em palavras, então ele não sai (rodada 5,
+# conversa 7: "Dezoito reais desse valor são parciais" estava errado). O prompt manda escrever valores em algarismos.
+_MONEY_WORDS = re.compile(
+    r"\b(um|dois|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|"
+    r"dezessete|dezoito|dezenove|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento|"
+    r"duzentos|trezentos|quatrocentos|quinhentos|seiscentos|setecentos|oitocentos|novecentos|mil|milhao|milhoes)"
+    r"\s+(reais|centavos)\b"
+)
 _CONFIRM_ASK = re.compile(r"\b(confirma|confirmar|confirmo)\b")
 _BLOCK_PROMISE = re.compile(r"\b(vou|ja vou|posso ja) bloquear\b")
 _PENDING_OPEN = ("aguardando_apresentacao", "aguardando_confirmacao", "confirmada")
@@ -185,6 +194,8 @@ class OutputGuard:
         if asks_or_promises and (p is None or p.status not in _PENDING_OPEN):
             return self._block("confirmacao_sem_pendencia", "sem bloqueio proposto")
 
+        if mm := _MONEY_WORDS.search(norm):
+            return self._block("valor_nao_verificado", f"valor por extenso: {mm.group(0)}")
         for mm in _MONEY.finditer(norm):
             key = money_key(mm.group(1) or mm.group(2))
             if key not in state.ledger.money and key not in _sums(state.ledger.money):

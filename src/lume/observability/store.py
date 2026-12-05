@@ -123,9 +123,13 @@ _SECRET_KEYS = {"senha", "cvv", "codigo_seguranca", "api_key", "authorization", 
 
 # Segredo DITO pelo cliente ("minha senha é 1234", "o código do SMS é 482 910"): os dígitos saem do registro e do
 # texto enviado ao modelo. "cartão final 4821" não é segredo (lookbehind), protocolo também não (sem palavra-chave).
+# Dígito em algarismo OU por extenso: o STT escreve "dois, sete, dois, sete" (rodada 5, conversa 5 de 05/12: a senha
+# dita por extenso passou pela máscara e chegou ao modelo, ao log, à tela e à gravação).
+_EXTENSO = r"(?:zero|um|uma|dois|duas|tr[eê]s|quatro|cinco|seis|meia|sete|oito|nove|\d)"
+_EXTENSO_SEQ = rf"\b{_EXTENSO}(?:(?:[\s.,;-]+|\s+e\s+){_EXTENSO}\b){{2,9}}"  # 3 a 10 dígitos com separador
 _SPOKEN_SECRET = re.compile(
     r"\b(senha|cvv|token|c[oó]digo(?: de seguran[cç]a| do sms| que recebi| recebido)?)\b"
-    r"([^\d]{0,25}?)(?<!final )(\d(?:[\s.-]?\d){2,9})",
+    rf"([^\d]{{0,25}}?)(?<!final )(\d(?:[\s.-]?\d){{2,9}}|{_EXTENSO_SEQ})",
     re.IGNORECASE,
 )
 

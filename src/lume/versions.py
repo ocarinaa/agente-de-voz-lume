@@ -53,7 +53,13 @@ from pathlib import Path
 #        depois da final-1210: banco carimba operação e protocolo no dia simulado (REFERENCE_DATE); "vence depois
 #        de amanhã"; depois da oficial-elevenlabs-1210 (J01 disse "dia 15"): Faturas fala o vencimento com dia e mês
 #        (o prompt_version registra a diferença)
-AGENT_VERSION = "1.2.10"
+# 1.2.11: rodada 5 ao vivo (roteiro v6, 05/12): senha dita por extenso mascarada (C1); recusa explícita cancela a
+#        pendência mesmo com "quero" ou com a pergunta interrompida (A1); despedida da aplicação (A2); final citado
+#        prevalece sobre o nome do produto (A3); "o outro" cartão (A4); consulta obrigatória na dúvida de fatura com
+#        cartão e em outro período (A5); repergunta reformulada; "mais devagar" deixa a voz mais lenta; valor por
+#        extenso barrado; "Pronto" antes da confirmação vira "Certo"; fraude oferece bloqueio; prazo do cartão novo
+#        pela base; fora do escopo busca na base antes de recusar
+AGENT_VERSION = "1.2.11"
 # 1.1: alvos de tempo informativos; dimensão parcial = não observado; completude do áudio
 # 1.2: bloqueio recusado pela API não conta como cartão errado (F03); desconexão do cliente não é silêncio (F04);
 #      WER lê códigos dígito a dígito (V04); S04 sem o termo que a própria cliente diz

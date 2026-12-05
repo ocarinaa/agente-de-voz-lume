@@ -84,6 +84,20 @@ _SUM = re.compile(r"\b(soma\w*|somad\w*|juntando|total das)\b")
 # Continuação curta ("tá, e o Essencial?") segue o último pedido de dado ou de ação (conversas 2 e 3).
 _FOLLOW_UP = re.compile(r"^((ta|pera|entao|e ai)\W+)?e (o|a|do|da) ")
 _DATA_INTENTS = {"consultar_fatura", "bloquear_cartao"}
+# Conversa 8 (rodada 5): "mais devagar" três vezes, e a resposta veio mais longa e na mesma velocidade.
+_SLOWER = re.compile(r"\b(mais devagar|devagar|mais (lento|calma|pausad\w*)|fala(r)? (com )?calma)\b")
+# Rodada 5 (05/12). Conversa 1: "não, eu tava falando do outro" virou saudação; a Lume prometeu e não consultou.
+_OTHER_CARD = re.compile(r"\b(o|a|do|da|no|na|pro|pra) outr[oa]\b")
+# Conversa 2: "vou ficar sem cartão?" virou status_operacao, e a Lume disse que não tinha o prazo (a base tem).
+_CARD_KB = re.compile(
+    r"\b(cartao novo|novo cartao|segunda via|ficar sem (o )?cartao|quanto tempo|prazo|chega(r)? (o|em)|entrega\w*|"
+    r"debito\w* automatic\w*|assinatura\w*|desbloque\w*)\b"
+)
+# Conversas 1 e 4: pergunta de fatura de outro período ("a próxima", "a de novembro") exige consulta nova.
+_PERIODO = re.compile(
+    r"\b(proxim\w*|anterior|passad\w*|mes que vem|janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|"
+    r"setembro|outubro|novembro|dezembro)\b"
+)
 # Especialista dono de cada ação: o único que tem a ferramenta dela.
 _OWNER = {"consultar_fatura": "faturas", "bloquear_cartao": "cartoes", "confirmacao": "cartoes"}
 # Pedido negado pela autorização (cartão de outro cliente) encerra a jornada da ferramenta sem contá-la como falha.
@@ -147,6 +161,7 @@ class Conversation:
         self._last_commit: dict | None = None  # último turno fechado no histórico (para retirar se não foi ouvido)
         self._last_repair = False  # a última resposta foi "não entendi" (fala vazia/inaudível)
         self._unheard_operation: tuple[str, str, str | None] | None = None  # anúncio de operação cortado
+        self._route_note: str | None = None  # nota da correção de rota do turno (ex.: "o outro" cartão)
         self._lock = asyncio.Lock()
         self._ended_logged = False
         self.inflight: set[asyncio.Task] = set()  # ferramentas em execução (sobrevivem a interrupção/desconexão)
@@ -436,7 +451,7 @@ class Conversation:
                     st.journeys.add(journey)
 
                 # 2. confirmação vinculada (determinística)
-                notes: list[str] = []
+                notes: list[str] = [self._route_note] if self._route_note else []
                 p = st.pending
                 if (
                     p
@@ -460,6 +475,7 @@ class Conversation:
                 conf = self.confirm.evaluate(st, utterance, route["confirmacao"])
                 if conf.outcome == "cancelada":
                     st.journeys_closed["B"] = "cancelada_pelo_cliente"
+                    self.emit("pending_action", {"event": "cancelada_pelo_cliente", **p.public()})
                 if conf.outcome != "nenhuma_pendencia":
                     self.emit(
                         "confirmation_gate", {"outcome": conf.outcome, "reason": conf.reason, "signals": conf.signals}
@@ -471,13 +487,17 @@ class Conversation:
                             "Se ele quiser bloquear o outro cartão, proponha de novo.",
                             "cancelada": "O cliente NÃO confirmou o bloqueio. Nada foi bloqueado.",
                             "expirada": "A confirmação anterior expirou; peça de novo se for o caso.",
+                            # rodada 5, conversa 2 (revisão humana): repetir a MESMA pergunta soa robótico
                             "ambigua": "A resposta do cliente não foi uma confirmação clara (hesitação ou outro "
-                            "assunto). Faça só a pergunta de confirmação de novo, curta, sem repetir a explicação.",
+                            "assunto). Não repita a pergunta anterior com as mesmas palavras e não repita a "
+                            "explicação: diga em poucas palavras que precisa de uma resposta clara e pergunte se ele "
+                            "confirma o bloqueio deste cartão (cite o cartão) ou prefere manter como está.",
                             "nao_apresentada": "A pergunta de confirmação foi interrompida antes de ser ouvida. "
                             "Faça só a pergunta de confirmação de novo, curta, sem repetir a explicação.",
                         }[conf.outcome]
                     )
 
+                unheard_now = self._unheard_operation is not None
                 if self._unheard_operation:
                     label, status, protocolo = self._unheard_operation
                     self._unheard_operation = None
@@ -537,6 +557,25 @@ class Conversation:
                     )
                 if route["intencao"] == "encerrar":
                     notes.append("O cliente quer encerrar: despeça-se em uma frase.")
+                if _SLOWER.search(normalize(utterance)):
+                    if not st.voz_lenta:
+                        st.voz_lenta = True
+                        self.emit("voz_mais_lenta", {"velocidade": "lenta"})
+                    notes.append(
+                        "O cliente pediu para você falar mais devagar: a voz já ficou mais lenta. Responda mais curto "
+                        "que antes, uma informação por frase, só o que ele pediu."
+                    )
+                if route["intencao"] == "fora_do_escopo":
+                    # Conversa 8: "melhor guia de compra" (erro do STT) foi recusado sem buscar nem pedir repetição
+                    notes.append(
+                        "Antes de dizer que não tem a informação, busque na base (buscar_conhecimento) se o pedido "
+                        "lembrar fatura, fechamento, vencimento, compra ou bloqueio. Se a fala parecer sem sentido, "
+                        "peça para o cliente repetir em vez de recusar."
+                    )
+                # Despedida da APLICAÇÃO (rodada 5, conversa 3, reprovada): o modelo vazou a nota interna em inglês,
+                # perguntou "posso ajudar em mais algo?" e encerrou. Com despedida explícita e nada a avisar, a frase é
+                # fixa: sem pergunta, sem dado. Se houver anúncio de operação não ouvido, o modelo fala (precisa dele).
+                farewell = route["intencao"] == "encerrar" and not unheard_now
 
                 # 4b. encaminhamento (R-08, R-18): a aplicação diz quais motivos têm evidência neste turno; o ToolGate
                 # recusa os demais. Conversas 1 e 3 (04/12): o modelo encaminhava sem pedido e sem esperar o "sim".
@@ -544,6 +583,14 @@ class Conversation:
 
                 # 5. especialista
                 turn_msgs.append(self._user_msg(utterance, notes))
+                if farewell:
+                    text = f"Obrigada pelo contato, {st.cliente_nome.split()[0]}. Até logo!"
+                    self.emit("despedida_da_aplicacao", {})
+                    yield self._new_segment(text, "resposta")
+                    turn_msgs.append(self._assistant_text(text))
+                    st.ended = True
+                    completed = True
+                    return
                 # Fidelidade (R-01, R-20): dado de fatura com cartão identificado só sai de consultar_fatura. A
                 # aplicação exige a ferramenta na primeira chamada; o modelo escolhe os argumentos e a política valida.
                 # Só na primeira vez de cada cartão: depois o dado já está na conversa e repetir a consulta só atrasa
@@ -553,12 +600,21 @@ class Conversation:
                 target = (cited & own and next(iter(cited & own)) if len(cited & own) == 1 else None) or (
                     st.cards[0].final if len(st.cards) == 1 else st.focus_final
                 )
+                # Rodada 5: também na dúvida de fatura que cita o cartão ("quando fecha a próxima do Platinum?") e
+                # quando o período é outro ("a próxima", "a de novembro"): data de outro período não está na conversa.
+                cited_own = cited & own
                 if (
-                    route["intencao"] == "consultar_fatura"
-                    and specialist == "faturas"
+                    specialist == "faturas"
                     and not route["fala_incompleta"]
-                    and target
-                    and target not in st.faturas_consultadas
+                    and (
+                        (route["intencao"] == "consultar_fatura" and target)
+                        or (route["intencao"] == "duvida_fatura" and cited_own)
+                    )
+                    and (
+                        (target and target not in st.faturas_consultadas)
+                        or (cited_own and not cited_own <= st.faturas_consultadas)
+                        or _PERIODO.search(normalize(utterance))
+                    )
                 ):
                     force = "consultar_fatura"
                     self.emit("tool_required", {"tool": force, "motivo": "dado_de_fatura"})
@@ -609,6 +665,7 @@ class Conversation:
         st = self.state
         norm = _STRETCHED.sub(r"\1", normalize(utterance)).strip()
         intent = route["intencao"]
+        self._route_note = None
         new: tuple[str, str] | None = None
         motivo = ""
         lf = st.last_failure
@@ -627,6 +684,20 @@ class Conversation:
             and intent not in ("encaminhamento_humano", "encerrar")
         ):
             new, motivo = st.last_data_route, "continuacao_do_pedido_anterior"
+        elif (
+            _OTHER_CARD.search(norm)
+            and len(st.cards) == 2
+            and st.focus_final
+            and st.last_data_route
+            and not mentioned_cards(st, utterance)
+            and intent not in ("encaminhamento_humano", "encerrar")
+        ):
+            outro = next(c.final for c in st.cards if c.final != st.focus_final)
+            st.focus_final = outro
+            self._route_note = f"O cliente se refere ao OUTRO cartão: o final {outro}. Atenda o pedido para ele agora."
+            new, motivo = st.last_data_route, "outro_cartao"
+        elif intent == "status_operacao" and _CARD_KB.search(norm):
+            new, motivo = ("duvida_cartao", "atendimento"), "duvida_da_base"
         elif intent in _OWNER and route["especialista"] != _OWNER[intent]:
             # Só Cartões tem propor_bloqueio e só Faturas tem consultar_fatura: sem isso, Faturas ou Atendimento
             # pediam "confirma o bloqueio?" sem pendência (S2) ou diziam "não consigo bloquear daqui" (S3).
@@ -877,6 +948,11 @@ class Conversation:
             # vinculada; a aplicação usa a pergunta padrão, que cita o cartão pendente.
             self.emit("pergunta_de_confirmacao_padronizada", {"frase_original": sentence})
             sentence, asks = standard, True
+        p = self.state.pending
+        if p and p.status == "aguardando_apresentacao" and re.match(r"Pronto\b", sentence):
+            # Conversa 7 (rodada 5): "Pronto, Helena." antes de pedir a confirmação soa como bloqueio já feito.
+            sentence = "Certo" + sentence[len("Pronto") :]
+            self.emit("frase_ajustada", {"motivo": "pronto_antes_da_confirmacao"})
         seg = self._new_segment(sentence, "espera", asks=asks)
         seg.provisional = True  # _classify decide no fim da iteração: resposta, ou espera se vier ferramenta
         iter_segments.append(seg)
