@@ -29,6 +29,7 @@ from lume.agent.state import CLIENT_NAMES
 from lume.config import get_settings
 from lume.evals.graders import FIRST_USEFUL_TARGET_MS, INTERRUPTION_TARGET_MS
 from lume.evals.schema import DIMENSOES
+from lume.observability import consumo as consumo_mod
 from lume.observability.acoes import COM_EFEITO, acoes_da_sessao, conferir_sessao, contagem, estado_final
 from lume.observability.metrics import (
     CONFIRMATION_INTERVENTIONS,
@@ -292,6 +293,7 @@ def performance(origem: str | None = None, periodo: str = "7d", jornada: str = "
         "indicadores": ind,
         "turnos": turns,
         "interrupcoes": barge,
+        "consumo": consumo_mod.resumo(sessions, events, consumo_mod.Precos.de(get_settings())),
         "metas_ms": {"primeira_resposta_util_p95": FIRST_USEFUL_TARGET_MS, "interrupcao_p95": INTERRUPTION_TARGET_MS},
     }
 
@@ -411,6 +413,7 @@ def conversas(
 
 
 def _turns(events: list[dict]) -> list[dict]:
+    precos = consumo_mod.Precos.de(get_settings())
     kinds = segment_kinds(events)
     audio_by_seg = {e["payload"]["segment_id"]: e["payload"].get("audio_file") for e in events if e["type"] == "tts"}
     playback: dict[str, str] = {}
@@ -494,6 +497,7 @@ def _turns(events: list[dict]) -> list[dict]:
         out.append(
             {
                 "turn_id": turn,
+                "consumo": consumo_mod.da_sessao(tevs, precos),
                 "roteamento": routing,
                 "itens": items,
                 "tempos": {
@@ -540,6 +544,8 @@ def conversa(session_id: str) -> dict:
             "trechos_silenciados": (rec or {}).get("trechos_silenciados"),
         },
         "turnos": _turns(events),
+        "consumo": consumo_mod.da_sessao(events, consumo_mod.Precos.de(get_settings()))
+        | {"precos": consumo_mod.Precos.de(get_settings()).publico()},
         "avaliacao_automatica": {
             "execucoes": [
                 {

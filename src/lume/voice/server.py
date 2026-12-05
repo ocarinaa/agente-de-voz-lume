@@ -639,6 +639,7 @@ class VoiceSession:
                     "total_ms": round((time.perf_counter() - t0) * 1000, 1),
                     "audio_ms": round(len(pcm) / 2 / self.svc.tts_rate * 1000, 1),
                     "chars": len(seg.text),
+                    "chars_enviados": len(falado),  # o que o provedor cobra (texto depois da pronúncia)
                     "texto_falado": falado if falado != seg.text else None,
                     "error": error,
                     "audio_file": f"{self.conv.state.session_id}/{fname}" if pcm else None,

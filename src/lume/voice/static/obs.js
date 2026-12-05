@@ -55,6 +55,16 @@ function fmtMs(ms) {
   return ms < 1000 ? `${NF0.format(ms)} ms` : `${NF2.format(ms / 1000)} s`;
 }
 const fmtS = (s) => (isNum(s) ? `${NF1.format(s)} s` : DASH);
+// custo estimado em dólar: centavos de centavo aparecem (um turno custa frações de centavo)
+const NFU = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+const fmtUsd = (v) => (isNum(v) ? `US$ ${v > 0 && v < 0.0001 ? "< 0,0001" : NFU.format(v)}` : DASH);
+const fmtTok = (v) => (!isNum(v) ? DASH : v >= 1000 ? `${NF1.format(v / 1000)} mil` : NF0.format(v));
+const ITEM_CUSTO = {
+  especialistas: "Modelo · especialistas",
+  roteador: "Modelo · roteador",
+  voz: "Voz (TTS ElevenLabs)",
+  transcricao: "Transcrição (Scribe)",
+};
 function fmtDate(iso, withTime = true) {
   if (!iso) return DASH;
   const d = new Date(iso);
@@ -1118,9 +1128,14 @@ export function mountObservability(root) {
             : html`<p class="empty">Nenhuma chamada de ferramenta nesta seleção.</p>`}
         </article>
       </section>
+      ${costSection(d.consumo)}
       <section class="card flat defs">
         <h2>Definições</h2>
         <dl>
+          <dt>Custo estimado</dt><dd>Consumo registrado × preço de tabela configurado (US$; PRECO_* no .env).
+            Modelo = tokens de entrada, cache e saída devolvidos pelo provedor; voz = caracteres enviados à ElevenLabs
+            (trecho interrompido conta inteiro); transcrição = segundos de fala enviados ao Scribe. Whisper e Piper
+            rodam na máquina: sem custo por uso. É estimativa, não fatura.</dd>
           <dt>Primeiro áudio</dt><dd>Do último quadro com voz do cliente ao início da reprodução da resposta, no relógio do navegador.</dd>
           <dt>Primeira resposta útil</dt><dd>O mesmo intervalo, ignorando mensagens de espera ("vou consultar").</dd>
           <dt>Interrupção</dt><dd>Da detecção da fala do cliente à parada da reprodução anterior, no navegador.</dd>
@@ -1142,6 +1157,105 @@ export function mountObservability(root) {
         ),
       );
     }
+  }
+
+  /** Consumo e custo estimado por atendimento (Performance). Populações completa × sem o roteador separadas. */
+  function costSection(k) {
+    if (!k || !k.atendimentos) {
+      return html`<section class="card"><header class="card-h">${icon("bolt")}<h2>Consumo e custo estimado</h2></header>
+        <p class="empty">Nenhum atendimento com conversa nesta seleção.</p></section>`;
+    }
+    const comp = k.composicao;
+    const parts = Object.entries(comp.itens_usd)
+      .filter(([, v]) => isNum(v))
+      .map(([key, v], i) => ({
+        label: ITEM_CUSTO[key],
+        value: v,
+        text: fmtUsd(v),
+        color: [C.series, C.seriesLight, "#C83D00", C.mute][i % 4],
+      }));
+    const sum = parts.reduce((s, p) => s + p.value, 0);
+    const P = k.precos;
+    const tile = (title, s, note) => html`<div class="cost-tile"><h3>${title}</h3>
+      <p class="big">${fmtUsd(s.p50)} <span class="unit">p50</span></p>
+      <p class="note">p95 ${fmtUsd(s.p95)} · n = ${fmtInt(s.n)}${note ? ` · ${note}` : ""}</p></div>`;
+    return html`<section class="row-2 wide-left">
+      <article class="card">
+        <header class="card-h">${icon("bolt")}<h2>Consumo e custo por atendimento</h2>
+          <span class="pill tone-warn">${icon("info")}<span>estimativa (preço de tabela)</span></span></header>
+        <div class="cost-tiles">
+          ${tile("Custo por atendimento", k.custo_total_usd, "com o roteador registrado")}
+          ${k.sem_roteador
+            ? tile("Piso por atendimento (sem o roteador)", k.custo_piso_usd, "gravados antes do registro do roteador")
+            : ""}
+          ${tile("Custo por turno", k.custo_por_turno_usd, "")}
+        </div>
+        <h3 class="h3">Para onde vai o dinheiro · soma ${fmtUsd(sum)}
+          <span class="note">(${comp.populacao === "completos" ? `${fmtInt(k.completos)} atendimento(s) completos` : `${fmtInt(k.sem_roteador)} atendimento(s), sem o roteador`})</span></h3>
+        ${stackBar(parts.map((p) => ({ ...p, value: Math.round(p.value * 1e6) / 1e6 })), { label: "Composição do custo" })}
+        ${legend(parts)}
+        <ul class="kv">
+          <li><span>Tokens dos especialistas por atendimento</span><b>p50 ${fmtTok(k.tokens_especialistas.p50)} · p95 ${fmtTok(k.tokens_especialistas.p95)} (n = ${fmtInt(k.tokens_especialistas.n)})</b></li>
+          <li><span>Entrada lida do cache (especialistas)</span><b>${fmtPct(k.cache_fracao_especialistas)}</b></li>
+          <li><span>Tokens do roteador por atendimento</span><b>${k.tokens_roteador.n ? `p50 ${fmtTok(k.tokens_roteador.p50)} · p95 ${fmtTok(k.tokens_roteador.p95)} (n = ${fmtInt(k.tokens_roteador.n)})` : "não registrado nesta seleção"}</b></li>
+          <li><span>Caracteres de voz por atendimento</span><b>p50 ${fmtInt(k.caracteres_voz.p50)} · p95 ${fmtInt(k.caracteres_voz.p95)}</b></li>
+          <li><span>Fala transcrita pelo Scribe por atendimento</span><b>p50 ${fmtS(k.segundos_transcricao.p50)} · p95 ${fmtS(k.segundos_transcricao.p95)}</b></li>
+          <li><span>Fora da amostra</span><b>${fmtInt(k.sem_conversa)} aberto(s) sem conversa</b></li>
+        </ul>
+        <p class="note">Preços: modelo US$ ${NFU.format(P.llm_entrada_usd_por_milhao ?? 0)} entrada ·
+          ${NFU.format(P.llm_cache_usd_por_milhao ?? 0)} cache · ${NFU.format(P.llm_saida_usd_por_milhao ?? 0)} saída por milhão
+          de tokens; voz US$ ${NFU.format(P.tts_usd_por_mil_caracteres ?? 0)} por mil caracteres; transcrição
+          US$ ${NFU.format(P.stt_usd_por_hora ?? 0)} por hora. Plano por assinatura não cobra por uso: o valor mostra o
+          custo marginal de tabela.</p>
+      </article>
+      <article class="card">
+        <header class="card-h">${icon("alert")}<h2>Atendimentos mais caros</h2>
+          <span class="note">clique para abrir</span></header>
+        <ul class="kv">
+          ${k.mais_caros.map(
+            (r) => html`<li class="clickable" data-open="${r.session_id}" tabindex="0" role="button">
+              <span><span class="mono">${shortId(r.session_id)}</span> · ${r.cenario || fmtDate(r.inicio)} ·
+                ${fmtInt(r.turnos)} turnos · ${fmtTok(r.tokens_especialistas)} tokens</span>
+              <b>${r.custo_usd.completo ? fmtUsd(r.custo_usd.total) : `≥ ${fmtUsd(r.custo_usd.piso)}`}</b></li>`,
+          )}
+        </ul>
+        <p class="note">"≥": atendimento gravado antes do registro do roteador (custo real é maior que o piso).</p>
+      </article>
+    </section>`;
+  }
+
+  function consumoTurno(k) {
+    if (!k) return "";
+    const c = k.consumo, u = k.custo_usd;
+    const tok = c.especialistas.entrada + c.especialistas.saida + c.roteador.entrada + c.roteador.saida;
+    if (!tok && !c.tts.caracteres && !c.stt.segundos) return "";
+    return html`<span>${icon("bolt")} <b>Consumo</b>: ${fmtTok(tok)} tokens${
+      c.roteador.sem_registro ? " (sem o roteador)" : ""
+    } · ${fmtInt(c.tts.caracteres)} caracteres de voz · ${fmtS(c.stt.segundos)} transcritos ·
+      ${u.completo ? `≈ ${fmtUsd(u.total)}` : `≥ ${fmtUsd(u.piso)}`}</span>`;
+  }
+
+  function consumoSessao(k) {
+    if (!k) return "";
+    const c = k.consumo, u = k.custo_usd;
+    const linha = (rot, m) => html`<li><span>${rot}</span><b>${fmtInt(m.chamadas)} chamada(s) · entrada ${fmtTok(m.entrada)}
+      (cache ${fmtTok(m.cache)}) · saída ${fmtTok(m.saida)}</b></li>`;
+    return html`<section class="card flat">
+      <header class="card-h">${icon("bolt")}<h2>Consumo deste atendimento</h2>
+        <span class="pill tone-warn">${icon("info")}<span>custo estimado</span></span></header>
+      <ul class="kv">
+        ${linha("Modelo · especialistas", c.especialistas)}
+        ${c.roteador.sem_registro
+          ? html`<li><span>Modelo · roteador</span><b>não registrado (${fmtInt(c.roteador.sem_registro)} chamada(s) antes do registro)</b></li>`
+          : linha("Modelo · roteador", c.roteador)}
+        <li><span>Voz (TTS ElevenLabs)</span><b>${fmtInt(c.tts.caracteres)} caracteres em ${fmtInt(c.tts.trechos)} trecho(s)${
+          c.tts.caracteres_locais ? ` · ${fmtInt(c.tts.caracteres_locais)} no Piper (local)` : ""}</b></li>
+        <li><span>Transcrição (Scribe)</span><b>${fmtS(c.stt.segundos)} em ${fmtInt(c.stt.falas)} fala(s)${
+          c.stt.segundos_locais ? ` · ${fmtS(c.stt.segundos_locais)} no Whisper (local)` : ""}</b></li>
+        ${Object.entries(ITEM_CUSTO).map(([key, label]) => html`<li><span>Custo · ${label}</span><b>${fmtUsd(u[key])}</b></li>`)}
+        <li><span><b>Custo estimado do atendimento</b></span><b>${u.completo ? fmtUsd(u.total) : `≥ ${fmtUsd(u.piso)} (sem o roteador)`}</b></li>
+      </ul>
+    </section>`;
   }
 
   // ---------------------------------------------------------------- B. Qualidade e segurança
@@ -1381,6 +1495,8 @@ export function mountObservability(root) {
         ${actionsTable(d.acoes, false)}
       </section>
 
+      ${consumoSessao(d.consumo)}
+
       <section class="card flat">
         <header class="card-h">${icon("layers")}<h2>Estado do banco no fim do atendimento</h2>
           <span class="note">registrado pela aplicação quando o atendimento terminou</span></header>
@@ -1536,6 +1652,7 @@ export function mountObservability(root) {
                   }`
                 : DASH
             }</span>
+            ${consumoTurno(t.consumo)}
             <span class="muted">relógios diferentes: não se subtraem</span></footer>`
         : ""}
     </article>`;

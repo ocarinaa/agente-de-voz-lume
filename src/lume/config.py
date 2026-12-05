@@ -89,6 +89,15 @@ class Settings(BaseSettings):
 
     dashboard_password: str = ""
 
+    # preços de tabela para o custo ESTIMADO no painel (US$; vazio = custo daquele item ausente).
+    # Padrões consultados em 04/12/2026: Cerebras qwen-3.8-27b US$ 0,99 / 1,49 por milhão de tokens (entrada / saída);
+    # ElevenLabs eleven_v4_turbo US$ 0,05 por mil caracteres e Scribe US$ 0,22 por hora (API, uso avulso).
+    preco_llm_entrada_usd_mtok: float | None = 0.99
+    preco_llm_cache_usd_mtok: float | None = None  # vazio = igual à entrada (conservador)
+    preco_llm_saida_usd_mtok: float | None = 1.49
+    preco_tts_usd_mil_caracteres: float | None = 0.05
+    preco_stt_usd_hora: float | None = 0.22
+
     @field_validator("cerebras_api_key", "anthropic_api_key", "openai_api_key", "elevenlabs_api_key", mode="before")
     @classmethod
     def _empty_is_none(cls, v: object) -> object:

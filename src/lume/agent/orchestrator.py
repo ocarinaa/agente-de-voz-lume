@@ -664,7 +664,10 @@ class Conversation:
             route = {**route, "confirmacao": "nao_se_aplica"}
         # Só os campos do schema (decisões observáveis); nada de texto livre do modelo no log (R-36).
         decision = {k: route.get(k) for k in ROUTER_SCHEMA["required"]}
-        self.emit("routing", {**decision, "source": source, "latency_ms": ms, "model": info.get("model")})
+        self.emit(
+            "routing",
+            {**decision, "source": source, "latency_ms": ms, "model": info.get("model"), "usage": info.get("usage")},
+        )
         return route, ms
 
     async def _specialist_loop(

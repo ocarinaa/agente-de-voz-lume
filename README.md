@@ -125,7 +125,8 @@ persistidos (`/api/obs`, somente leitura):
 
 - **Visão geral**: atendimentos, resolução, tempos p50/p95/n, volume, guardrails, ferramentas, conversas recentes.
 - **Performance**: primeiro áudio, resposta útil e interrupção (relógio do navegador), turnos fora da amostra por
-  motivo, ferramentas por desfecho, esforço do cliente e as definições.
+  motivo, ferramentas por desfecho, esforço do cliente, **consumo e custo estimado** por atendimento e as
+  definições.
 - **Qualidade e segurança**: resultado por dimensão, falhas críticas, cobertura, fila de investigação, prevenção
   × detecção posterior e comparação de execuções (antes/depois).
 - **Conversas**: lista filtrável; o detalhe tem gravação, áudio por trecho, transcrição, roteamento, ferramentas,
@@ -137,7 +138,13 @@ persistidos (`/api/obs`, somente leitura):
 
 Filtros de origem (ao vivo, eval, simulação, replay; uma por vez), período, jornada e versão. Qualquer ponto,
 barra ou linha problemática abre a conversa com a evidência. Se `DASHBOARD_PASSWORD` estiver preenchido no `.env`,
-a API pede a senha.
+a API pede a senha. O botão sol/lua no topo alterna entre fundo escuro (padrão) e claro.
+
+**Consumo e custo estimado** (`observability/consumo.py`): tokens do modelo (roteador e especialistas, com o que veio
+do cache), caracteres enviados à ElevenLabs e segundos de fala transcritos pelo Scribe, por atendimento e por turno,
+multiplicados por preços de tabela configuráveis (`PRECO_*` no `.env`; Whisper e Piper são locais, sem custo por
+uso). O valor é rotulado como estimativa. Atendimentos gravados antes do registro dos tokens do roteador aparecem à
+parte, como piso.
 
 ## Testes
 

@@ -338,3 +338,8 @@
 .who.model .i { color: var(--orange); }
 .who.app .i { color: var(--text-2); }
 .bank .card-h .note { margin-left: auto; }
+
+/* consumo e custo estimado (Performance) */
+.cost-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin-bottom: 6px; }
+.cost-tile h3 { margin: 0; font-size: 13px; font-weight: 400; color: var(--text-2); }
+.cost-tile .big { font-size: 24px; }
