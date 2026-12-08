@@ -1016,7 +1016,7 @@ class Conversation:
         return " ".join(s.text for s in segs)
 
     def _commit(self, turn_msgs: list[dict], completed: bool) -> None:
-        """Fecha o turno no histórico. Sem blocos de thinking entre turnos (ver CLAUDE.md)."""
+        """Fecha o turno no histórico. Sem blocos de thinking entre turnos: o raciocínio só vale dentro do turno."""
         if not turn_msgs:
             return
         has_tools = any(

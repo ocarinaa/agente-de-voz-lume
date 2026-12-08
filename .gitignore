@@ -32,3 +32,6 @@ evals/results/_tmp/
 Thumbs.db
 .idea/
 .vscode/
+
+# notas internas de trabalho (não vão para o repositório público)
+CLAUDE.md
