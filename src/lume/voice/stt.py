@@ -15,7 +15,9 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -266,12 +268,25 @@ class FallbackSTT:
     """Scribe primeiro; se falhar, o Whisper local transcreve a mesma fala (o cliente nunca fica sem resposta).
 
     Erro permanente (ex.: chave sem a permissão speech_to_text) desliga o Scribe até reiniciar.
+    O Whisper só é carregado na primeira falha do Scribe: são 1,6 GB de modelo (download e RAM no pico) que
+    ficavam ocupados à toa enquanto o Scribe funciona. Se a carga falhar, a exceção sobe e o servidor pede
+    para o cliente repetir (o mesmo caminho de qualquer falha do STT).
     """
 
-    def __init__(self, primary: ElevenLabsSTT, fallback: SpeechToText):
-        self.primary, self.fallback = primary, fallback
+    def __init__(self, primary: ElevenLabsSTT, make_fallback: Callable[[], SpeechToText]):
+        self.primary, self._make_fallback = primary, make_fallback
+        self._fallback: SpeechToText | None = None
+        self._lock = threading.Lock()
         self.primary_disabled: str | None = None
         self.last_error: str | None = None
+
+    @property
+    def fallback(self) -> SpeechToText:
+        with self._lock:  # duas falas falhando ao mesmo tempo carregam o modelo uma vez só
+            if self._fallback is None:
+                log.info("Carregando o Whisper local de reserva (primeira falha do Scribe)")
+                self._fallback = self._make_fallback()
+            return self._fallback
 
     @property
     def device(self) -> str:
@@ -293,8 +308,7 @@ class FallbackSTT:
 
 
 def build_stt(settings: Settings) -> SpeechToText | FallbackSTT:
-    """Whisper local sempre carregado (fallback e caminho sem chave); Scribe na frente se configurado."""
-    whisper = SpeechToText(settings)
+    """Scribe na frente se configurado, com o Whisper carregado só se precisar; sem chave, só o Whisper."""
     if settings.stt_provider == "elevenlabs" and settings.elevenlabs_api_key:
-        return FallbackSTT(ElevenLabsSTT(settings), whisper)
-    return whisper
+        return FallbackSTT(ElevenLabsSTT(settings), lambda: SpeechToText(settings))
+    return SpeechToText(settings)

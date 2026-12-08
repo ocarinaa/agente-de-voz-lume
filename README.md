@@ -26,6 +26,12 @@ operação, qualidade e cada conversa a partir dos eventos gravados.
 - Windows 11 (é onde foi testado) com Python 3.12 gerenciado pelo [uv](https://docs.astral.sh/uv/).
 - Microfone e um navegador Chromium (Edge ou Chrome).
 - GPU NVIDIA opcional, para o STT (`faster-whisper`). Sem GPU, use `STT_DEVICE=cpu` no `.env`: funciona, mas é mais lento.
+- **Memória do Whisper local:** o modelo `large-v3-turbo` tem 1,6 GB (baixado na 1ª vez para `models/whisper`) e chega
+  a 1,6 GB de RAM no pico ao carregar na CPU. Com a chave da ElevenLabs, o servidor usa o Scribe e só carrega o
+  Whisper se o Scribe falhar. Ele é sempre carregado em dois casos: sem chave (é o STT principal) e nos evals pelo
+  caminho de áudio (o avaliador re-transcreve o áudio da Lume para o WER). Em máquina sem GPU ou com pouca RAM
+  (8 GB), use `STT_MODEL=small` no `.env`: cerca de 0,5 GB, com transcrição um pouco menos precisa e o WER dos
+  evals não comparável com as rodadas versionadas (feitas com o `large-v3-turbo` na GPU).
 - Chave de um provedor de LLM: Cerebras (padrão), Anthropic ou OpenAI. A chave da ElevenLabs é opcional; sem ela,
   a voz do agente é o Piper local e o STT é o Whisper local.
 - Com a ElevenLabs, a chave precisa das permissões **Text to Speech** (voz `eleven_v4_turbo`) e **Speech to Text**
