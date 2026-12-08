@@ -1,4 +1,4 @@
-﻿# Lume — atendimento por voz com guardrails, evals e painel
+# Lume — atendimento por voz com guardrails, evals e painel
 
 Protótipo do desafio "Engenharia de IA — agente de voz, guardrails e evals". A cliente fala pelo microfone,
 ouve as respostas e encerra o atendimento. O agente consulta fatura, bloqueia cartão com confirmação segura e
@@ -12,6 +12,14 @@ operação, qualidade e cada conversa a partir dos eventos gravados.
 | [docs/catalogo_testes.md](docs/catalogo_testes.md) | catálogo dos 24 cenários e dos testes automatizados |
 | [docs/antes_depois.md](docs/antes_depois.md) | comparação antes/depois de uma correção, com os mesmos cenários |
 | [evals/results/](evals/results/) | resultados versionados de cada execução (JSON por cenário + `relatorio.md`), incluindo as falhas |
+
+## Resultado atual (agente 1.2.11)
+
+- Rodada oficial (ElevenLabs): `evals/results/run_20261205_195445_oficial-elevenlabs-1211` — **24/24 aprovados,
+  0 falhas críticas**, 10 cenários pelo caminho real de áudio.
+- Primeira resposta útil p50 2,62 s / p95 3,43 s (n = 14); interrupção da reprodução p95 200 ms.
+- Suíte de testes: 201 passam, 5 pulados (dependem da voz Piper ou de chave).
+- Histórico de correções medido nos mesmos cenários: [docs/antes_depois.md](docs/antes_depois.md).
 
 ## Requisitos
 

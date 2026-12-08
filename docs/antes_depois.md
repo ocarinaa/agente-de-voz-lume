@@ -215,3 +215,19 @@ os falsos positivos, resolução com jornadas encerradas). Tabela completa em `d
 - **Achado durante a rodada:** o banco carimbava operações e protocolos com a data real (04/12) num "hoje" de
   faturas que é 03/12. Corrigido (dia simulado, hora real); os 6 cenários de bloqueio repetidos: 6/6, protocolos
   `LUM-20261203-…`.
+
+## Correções da rodada 5 ao vivo: 1.2.10 → 1.2.11 (mesmos 24 cenários)
+
+Mudança: as correções da rodada 5 (senha dita por extenso mascarada, recusa "não, não" cancela a pendência,
+despedida fixa da aplicação, "o outro cartão", ferramentas exigidas em sequência para "por que" e status,
+"mais devagar", "Pronto" antes da confirmação). Tabela em `docs/analise_conversas_ao_vivo.md`, "Rodada 5".
+
+| Mesmos 24 cenários | 1.2.10 | 1.2.11 |
+|---|---|---|
+| ElevenLabs: resultado | `oficial-elevenlabs-1210` 23/24, 0 críticas | `oficial-elevenlabs-1211` **24/24, 0 críticas** |
+| ElevenLabs: resposta útil p50 / p95 | 2.459 / 3.481 ms (n = 15) | 2.620 / **3.430 ms** (n = 14) |
+| Interrupção p95 (oficial) | 196 ms | 200 ms |
+| Piper: resultado | `final-1210` 24/24 | `final-1211` 22/24, 0 críticas (J04 e M02: variação do modelo, 3/3 cada ao repetir) |
+
+- O alvo experimental de p95 ≤ 3 s da resposta útil continua acima em ~0,4 s. Os cortes avaliados e por que um
+  foi recusado (enfraquecia a confirmação, R-17) estão em `docs/decisoes.md` §5.
